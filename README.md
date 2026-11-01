@@ -1,0 +1,151 @@
+# DxO PhotoLab 8 + FilmPack 7 on Linux (with GPU-accelerated DeepPRIME)
+
+The **Windows builds** of DxO PhotoLab 8.22 and FilmPack 7.28 run under Wine.
+DXVK translates Direct3D 11 to Vulkan and vkd3d-proton translates Direct3D 12. DeepPRIME runs
+through WinML / ONNX Runtime / DirectML, so with vkd3d-proton it runs **on the GPU via Vulkan**.
+Two small Wine shims (sources in `src/`) fill in Windows APIs that Wine only stubs.
+
+Tested 2026-11-01 on: CachyOS (kernel 7.3), GNOME 51 Wayland (Xwayland, 200 % scaling), Intel Core
+Ultra 7 255H / Arc 140T iGPU (Mesa 26.2.5 ANV, i915), wine-staging 11.21, DXVK 3.1.1,
+vkd3d-proton 3.1, .NET Framework 4.8.
+
+## Quick start
+
+```bash
+./setup.sh                 # builds ./prefix, runs both DxO installers (click through), applies all fixes
+bin/photolab [file]        # or "DxO PhotoLab 8" from the app menu
+bin/filmpack [file]        # or "DxO FilmPack 7"
+DXO_DEBUG=1 bin/photolab   # with DXVK / vkd3d-proton / Wine error logs
+tools/run-dml-test.sh      # verify DirectML GPU inference + OpenCL inside the prefix
+tools/gpu-time.sh          # GPU busy time of the running PhotoLab processes (DRM fdinfo, no root)
+```
+
+**Activation**: enter your DxO code (or a 30-day trial key) on first start. Licensing goes through
+LicenseSpring (`api.licensespring.com`). The Wine prefix counts as **one machine**: rebuilding the
+prefix changes the Host ID and uses another activation slot. Deactivate first, or better, back up
+`prefix/` instead of rebuilding.
+
+## Verified working
+
+| Feature | Result |
+|---|---|
+| Install (MSI + .NET custom actions, WebView2 download; FilmPack NSIS) | ✅ |
+| Activation of PhotoLab 8 and FilmPack 7 (by the owner) | ✅ |
+| PhotoLibrary / Customize UI, menus, preferences, palettes | ✅ (WPF software rendering, see tweaks) |
+| RAW decoding + image viewer (D3D11/D2D via DXVK) | ✅ Sony A7 III ARW |
+| DxO optics module download + lens correction | ✅ (Sony A7 III + FE 16-35 GM downloaded and applied) |
+| **DeepPRIME XD2s on the GPU** | ✅ `selected inference device is Intel(R) Graphics (ARL)`; export OK, output clean |
+| DeepPRIME acceleration setting | ✅ offers *Auto / Use CPU only / Intel(R) Graphics (ARL)* (GPU listed as fully supported) |
+| FilmPack tools inside PhotoLab (grain, frames, vignetting, film filters, …) | ✅ unlocked and rendering |
+| FilmPack 7 standalone (Qt 6): film presets, preview, DxO Hub web page | ✅ |
+| HiDPI (Xwayland native scaling, 192 dpi) | ✅ auto-detected by the launchers |
+| In-app web content (Edge WebView2 runtime 145) | ✅ starts and renders |
+
+### DeepPRIME performance (24 MP Sony A7 III ARW, ISO 400, DeepPRIME XD2s, full-size JPEG export)
+
+| | DeepPRIME stage | whole export | GPU busy |
+|---|---|---|---|
+| GPU: Arc 140T via DirectML → vkd3d-proton | **78 s** | 96 s | 67.8 s (≈ 87 % busy) |
+| CPU only (16 cores) | 99 s | 116 s | 0 |
+
+The GPU path is about 1.3× faster than the 16-core CPU and leaves the CPU free. The gain is modest
+because Intel's Windows driver ships DirectML *metacommands* (XMX-accelerated kernels). Those don't
+exist under vkd3d-proton, so DirectML falls back to its generic HLSL compute shaders. The synthetic
+test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU would gain more.
+
+## Options considered
+
+| Option | Verdict |
+|---|---|
+| **Wine + DXVK + vkd3d-proton (Windows build)** | **Chosen.** Native CPU speed, GPU via Vulkan, no VM, no extra licenses. |
+| macOS build via Darling | Not viable: Darling can't run Cocoa/Metal GUI apps; CoreML/Metal (DeepPRIME on macOS) don't exist on Linux. |
+| macOS VM (OSX-KVM) | No GPU acceleration (no Metal on virtual GPUs). It also breaks Apple's license on non-Apple hardware. |
+| Windows VM + GPU | Needs a Windows license and root. The Arc iGPU is the only GPU and GVT-g isn't supported on Arrow Lake, so it needs full passthrough (host loses its display) or experimental xe SR-IOV. Fallback only. |
+| Proton / GE-Proton via umu | Would also work (same DXVK/vkd3d-proton). System wine-staging + winetricks is simpler for a .NET app. |
+
+## How it works
+
+| PhotoLab needs | Provided by |
+|---|---|
+| WPF UI on .NET Framework 4.8 | `winetricks dotnet48` |
+| MSVC runtime | `winetricks vcrun2022` |
+| Fonts WPF can see (`C:\windows\Fonts` is empty in a new prefix) | `winetricks corefonts` |
+| Viewer: SharpDX D3D11 + Direct2D + DirectWrite | DXVK `d3d11/dxgi` + Wine `d2d1/dwrite` |
+| Engine GPU compute + rasterization (D3D12) | vkd3d-proton `d3d12/d3d12core` (SM 6.8 on ANV) |
+| **DeepPRIME**: `LibInferenceWinML.dll` → WinML (`Microsoft.AI.MachineLearning.dll`) → ONNX Runtime → `DirectML.dll` 1.15 → D3D12 | vkd3d-proton, **plus `dxo-winrt-streamref.dll`** (below) |
+| Display ICC profile query (`mscms!WcsGetDefaultColorProfile`) | **`mscms.dll` proxy** (below) |
+| In-app web content | Edge WebView2 runtime (installed by DxO's MSI) |
+| FilmPack's Qt WebEngine (Chromium) pages | `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox --disable-gpu` (set by `bin/dxo-env.sh`) |
+
+### The two Wine shims (`src/`, freestanding C, built with clang + lld-link, no MinGW)
+
+1. **`src/winrt-streamref/` → `C:\windows\system32\dxo-winrt-streamref.dll`**
+   WinML loads each DeepPRIME network from an `InMemoryRandomAccessStream` through
+   `RandomAccessStreamReference.CreateFromStream()`. Wine 11 stubs that method (`E_NOTIMPL`), so
+   *every* DeepPRIME render failed with `HResult error (0x80004001): Not implemented` in
+   `DeepRaw2RGB`. The shim is registered as the WinRT `DllPath` for that one class only
+   (`HKLM\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.Streams.RandomAccessStreamReference`).
+   It implements `CreateFromStream` and `OpenReadAsync` (an already-completed async op returning a
+   rewound clone of the stream) and forwards everything else to Wine's `windows.storage.dll`.
+   Undo: set that `DllPath` back to `C:\windows\system32\windows.storage.dll`.
+2. **`src/mscms-proxy/` → `PhotoLab dir\mscms.dll`** (per-app override `mscms=native,builtin` for `DxO.PhotoLab.exe` only)
+   Wine's `WcsGetDefaultColorProfile[Size]`/`WcsGetUsePerUserProfiles` are stubs. PhotoLab then shows
+   *"The current device's ICC profile is invalid"* on every start. The proxy implements those three
+   and forwards the other 101 exports to Wine's real `mscms.dll`. It reports Wine's sRGB profile,
+   which is correct on GNOME (the compositor colour-manages the display). Set
+   `DXO_DISPLAY_ICC=<file in C:\windows\system32\spool\drivers\color or full path>` to report a different profile.
+
+### All tweaks applied by `setup.sh`
+
+1. DLL overrides `dxgi, d3d11, d3d10core, d3d12, d3d12core = native` (DXVK + vkd3d-proton). `d3d9` stays builtin.
+2. WPF software rendering: `HKCU\Software\Microsoft\Avalon.Graphics\DisableHWAcceleration = 1`. WPF's D3D9
+   hardware path draws transparent windows (splash, popups) black under Wine. Only the WPF chrome
+   is affected; image rendering and DeepPRIME still use the GPU.
+3. Windows 10 version (winetricks lowers it during the .NET install).
+4. `corefonts`: otherwise some UI characters render as boxes.
+5. The two shims above.
+6. `HKCU\Software\Wine\WineDbg\ShowCrashDialog = 0`: PhotoLab's WPF/WebView2 teardown throws an
+   unhandled .NET exception on exit, after settings and the database are saved. This only hides Wine's popup.
+7. EdgeUpdate services disabled (they keep `wineserver` alive forever); WebView2 itself keeps working.
+8. `ngen executeQueuedItems` so .NET assemblies are precompiled (faster start).
+9. Launchers: DPI follows `Xft.dpi` (`DXO_DPI=<n>` or `off` to override), shader caches in
+   `~/.cache/dxo-photolab`, `winemenubuilder` disabled, Linux paths converted for "Open with".
+
+## Layout
+
+| Path | What |
+|---|---|
+| `prefix/` | Wine prefix (≈ 6 GB). PhotoLab: `drive_c/Program Files/DxO/DxO PhotoLab 8` |
+| `bin/` | `photolab`, `filmpack`, shared `dxo-env.sh` |
+| `setup.sh` | Reproducible from-scratch install |
+| `src/` | The two shims (source, `build.sh`, prebuilt DLL) |
+| `share/` | `.desktop` files + icons (installed to `~/.local/share/applications`, registered for RAW MIME types) |
+| `tools/` | `dml_test.py` + `run-dml-test.sh` (DirectML vs CPU), `opencl_probe.py`, `gpu-time.sh` |
+| `installer/` | Original DxO installers (the Windows `.exe` files are used) |
+
+Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.PhotoLab.txt`; `DopCor.txt` = export/DeepPRIME process).
+
+## Known limitations
+
+* **OpenCL option greyed out.** PhotoLab's engine has the Khronos ICD loader built in and needs an ICD
+  registered under `HKLM\SOFTWARE\Khronos\OpenCL\Vendors`. Wine's `opencl.dll` is a thunk to the Linux
+  driver and can't act as a Windows ICD. Windows programs *can* use OpenCL through it
+  (`tools/opencl_probe.py` sees the Arc GPU), but DxO's loader can't. PhotoLab 8 already does its
+  GPU work through D3D12, so this is only the optional legacy toggle.
+* **NPU / OpenVINO / QNN DeepPRIME devices** aren't offered. They come through Windows ML (Windows App
+  SDK), which doesn't exist under Wine. DirectML on the GPU is used instead.
+* DeepPRIME on this iGPU is about 1.3× faster than the CPU (see above). It isn't Windows-driver speed.
+* PhotoLab exits with an internal exception (hidden, harmless, see tweak 6).
+* Analytics (Mixpanel) requests fail if your DNS blocks them; harmless.
+* System `wine-staging` updates can change behaviour. Re-test with `DXO_DEBUG=1`, or pin a build via `WINE=`.
+  If a future Wine implements `RandomAccessStreamReference.CreateFromStream`, the streamref shim can be dropped.
+
+## Troubleshooting
+
+* **Nothing appears / "already running"**: PhotoLab is single-instance. `source bin/dxo-env.sh && wineserver -k`.
+* **DeepPRIME export fails with 0x80004001**: the streamref shim isn't registered (check the `DllPath` above).
+* **DeepPRIME uses the CPU**: Preferences → Performance → DeepPRIME acceleration → `Intel(R) Graphics (ARL)`,
+  check `DopCor.txt` for `selected inference device`, run `tools/run-dml-test.sh`, watch `tools/gpu-time.sh` during an export.
+* **UI too small/large**: `DXO_DPI=144 bin/photolab` (the value is stored in the prefix).
+* **Black windows**: make sure `DisableHWAcceleration` is `1`.
+* **Updating DXVK / vkd3d-proton**: `DXVK_VER=x.y VKD3D_VER=x.y ./setup.sh --no-dxo`.

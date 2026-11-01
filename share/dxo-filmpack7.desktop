@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=DxO FilmPack 7
+GenericName=Film Emulation
+Comment=DxO FilmPack 7 standalone (Windows build via Wine)
+Exec=@ROOT@/bin/filmpack %F
+Icon=@ROOT@/share/icons/dxo-filmpack7.png
+Terminal=false
+Categories=Graphics;Photography;
+MimeType=image/jpeg;image/tiff;image/x-adobe-dng;
+StartupNotify=true
+StartupWMClass=dfpv7.exe

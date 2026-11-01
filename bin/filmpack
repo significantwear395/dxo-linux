@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Launch DxO FilmPack 7 standalone (Windows build) under Wine.
+# Usage: filmpack [image ...]
+set -e
+source "$(dirname "$(readlink -f "$0")")/dxo-env.sh"
+dxo_sync_dpi
+cd "$DXO_FP_DIR"
+dxo_winargs "$@"
+exec "$WINE" dfpv7.exe "${DXO_ARGS[@]}"

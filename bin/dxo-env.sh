@@ -1,0 +1,82 @@
+# Shared environment for running DxO PhotoLab 8 / FilmPack 7 under Wine.
+# Sourced by bin/photolab, bin/filmpack and setup.sh. Override any variable
+# before calling (e.g. DXO_PREFIX=/elsewhere bin/photolab).
+
+if [ -z "${DXO_ROOT:-}" ]; then
+    if [ -n "${BASH_VERSION:-}" ]; then
+        _dxo_src="${BASH_SOURCE[0]}"
+    elif [ -n "${ZSH_VERSION:-}" ]; then
+        eval '_dxo_src="${(%):-%x}"'
+    fi
+    if [ -z "${_dxo_src:-}" ] || [ ! -f "$_dxo_src" ]; then
+        echo "dxo-env.sh: cannot locate myself; set DXO_ROOT" >&2
+        return 1 2>/dev/null || exit 1
+    fi
+    DXO_ROOT="$(cd "$(dirname "$_dxo_src")/.." && pwd)"
+    unset _dxo_src
+fi
+
+export WINEPREFIX="${DXO_PREFIX:-$DXO_ROOT/prefix}"
+export WINEARCH=win64
+# Wine binary to use (system wine-staging by default).
+export WINE="${WINE:-wine}"
+
+# Quiet logs by default; set DXO_DEBUG=1 for DXVK / vkd3d-proton / Wine errors.
+if [ "${DXO_DEBUG:-0}" = "1" ]; then
+    export WINEDEBUG="${WINEDEBUG:-err+all,fixme-all}"
+    export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-info}"
+    export VKD3D_DEBUG="${VKD3D_DEBUG:-warn}"
+    export DXVK_LOG_PATH="${DXVK_LOG_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/dxo-photolab/logs}"
+    mkdir -p "$DXVK_LOG_PATH"
+else
+    export WINEDEBUG="${WINEDEBUG:--all}"
+    export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"
+    export DXVK_LOG_PATH="${DXVK_LOG_PATH:-none}"
+    export VKD3D_DEBUG="${VKD3D_DEBUG:-none}"
+    export VKD3D_SHADER_DEBUG="${VKD3D_SHADER_DEBUG:-none}"
+fi
+
+# Keep GPU shader caches out of the program directory.
+DXO_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dxo-photolab"
+mkdir -p "$DXO_CACHE/vkd3d" "$DXO_CACHE/dxvk"
+export VKD3D_SHADER_CACHE_PATH="${VKD3D_SHADER_CACHE_PATH:-$DXO_CACHE/vkd3d}"
+export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$DXO_CACHE/dxvk}"
+
+# FilmPack's QtWebEngine (Chromium) pages (DxO Hub) stay blank under Wine with the
+# sandbox / GPU process enabled. Wine passes this Unix env var through to the app.
+export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:---no-sandbox --disable-gpu}"
+
+# Don't let Wine generate extra menu entries / desktop icons when DxO updates itself.
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
+
+DXO_PL_DIR="$WINEPREFIX/drive_c/Program Files/DxO/DxO PhotoLab 8"
+DXO_FP_DIR="$WINEPREFIX/drive_c/Program Files/DxO/DxO FilmPack 7"
+
+# Match Wine's DPI to the desktop's X11 DPI (GNOME/KDE publish it as Xft.dpi; with
+# Xwayland native scaling at 200% this is 192). Without this the UI is half-size on
+# HiDPI screens. DXO_DPI=<n> forces a value, DXO_DPI=off leaves the prefix alone.
+dxo_sync_dpi() {
+    local dpi="${DXO_DPI:-auto}" stamp="$WINEPREFIX/.dxo-dpi"
+    [ "$dpi" = "off" ] && return 0
+    if [ "$dpi" = "auto" ]; then
+        dpi="$(xrdb -query 2>/dev/null | awk '/^Xft\.dpi:/ {printf "%d", $2; exit}')"
+        [ -n "$dpi" ] || return 0
+    fi
+    [ "$(cat "$stamp" 2>/dev/null)" = "$dpi" ] && return 0
+    "$WINE" reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d "$dpi" /f >/dev/null 2>&1 &&
+    "$WINE" reg add 'HKCU\Software\Wine\Fonts' /v LogPixels /t REG_DWORD /d "$dpi" /f >/dev/null 2>&1 &&
+    echo "$dpi" > "$stamp"
+}
+
+# Convert Linux paths in "$@" to Windows paths (for "Open with" from a file manager).
+dxo_winargs() {
+    DXO_ARGS=()
+    local a
+    for a in "$@"; do
+        if [ -e "$a" ]; then
+            DXO_ARGS+=("$("$WINE" winepath -w "$(readlink -f "$a")" 2>/dev/null)")
+        else
+            DXO_ARGS+=("$a")
+        fi
+    done
+}

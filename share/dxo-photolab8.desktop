@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=DxO PhotoLab 8
+GenericName=RAW Photo Editor
+Comment=DxO PhotoLab 8 (Windows build via Wine, DXVK + vkd3d-proton)
+Exec=@ROOT@/bin/photolab %F
+Icon=@ROOT@/share/icons/dxo-photolab8.png
+Terminal=false
+Categories=Graphics;Photography;RasterGraphics;
+MimeType=image/x-dcraw;image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-canon-crw;image/x-nikon-nef;image/x-nikon-nrw;image/x-sony-arw;image/x-sony-sr2;image/x-sony-srf;image/x-fuji-raf;image/x-olympus-orf;image/x-panasonic-rw2;image/x-panasonic-raw;image/x-pentax-pef;image/x-samsung-srw;image/x-sigma-x3f;image/x-leica-rwl;image/jpeg;image/tiff;image/heif;
+StartupNotify=true
+StartupWMClass=dxo.photolab.exe

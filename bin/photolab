@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Launch DxO PhotoLab 8 (Windows build) under Wine with DXVK + vkd3d-proton.
+# Usage: photolab [image or folder ...]
+set -e
+source "$(dirname "$(readlink -f "$0")")/dxo-env.sh"
+dxo_sync_dpi
+cd "$DXO_PL_DIR"
+dxo_winargs "$@"
+exec "$WINE" DxO.PhotoLab.exe "${DXO_ARGS[@]}"

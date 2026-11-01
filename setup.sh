@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Reproducible installer for DxO PhotoLab 8 + FilmPack 7 (Windows builds) on Linux.
+#
+#   ./setup.sh            # build prefix, install runtimes, DXVK, vkd3d-proton, then run the DxO installers
+#   ./setup.sh --no-dxo   # only prepare the prefix (runtimes + graphics layers)
+#
+# Requirements on the host: wine (>= 10, tested with wine-staging 11.21), winetricks,
+# curl, tar with zstd, a Vulkan driver (Mesa ANV/RADV or NVIDIA), and for OpenCL the
+# vendor ICD (e.g. intel-compute-runtime) + ocl-icd.
+set -euo pipefail
+
+DXO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export DXO_ROOT
+source "$DXO_ROOT/bin/dxo-env.sh"
+
+DXVK_VER="${DXVK_VER:-3.1.1}"
+VKD3D_VER="${VKD3D_VER:-3.1}"
+INSTALLERS="${INSTALLERS:-$DXO_ROOT/installer}"
+DL="${XDG_CACHE_HOME:-$HOME/.cache}/dxo-photolab/downloads"
+mkdir -p "$DL"
+
+log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+reg() { "$WINE" reg add "$@" /f >/dev/null; }
+
+# Never block on lingering Wine services (NGen / EdgeUpdate keep wineserver alive).
+wait_wine() { timeout "${1:-600}" wineserver -w || true; }
+
+log "Prefix: $WINEPREFIX"
+if [ ! -f "$WINEPREFIX/system.reg" ]; then
+    WINEDLLOVERRIDES="mscoree,mshtml=;$WINEDLLOVERRIDES" "$WINE" wineboot -i
+    wait_wine 120
+fi
+
+log ".NET Framework 4.8, VC++ 2015-2022 runtime, d3dcompiler_47, core fonts (winetricks)"
+# corefonts: WPF only sees font files in C:\windows\Fonts (empty in a fresh prefix);
+# without them some UI characters render as boxes.
+winetricks -q --unattended dotnet48 vcrun2022 d3dcompiler_47 corefonts
+"$WINE" winecfg -v win10
+wait_wine 120
+
+log "DXVK $DXVK_VER (d3d11/dxgi) + vkd3d-proton $VKD3D_VER (d3d12)"
+cd "$DL"
+[ -f "dxvk-$DXVK_VER.tar.gz" ] || curl -fsSLO "https://github.com/doitsujin/dxvk/releases/download/v$DXVK_VER/dxvk-$DXVK_VER.tar.gz"
+[ -f "vkd3d-proton-$VKD3D_VER.tar.zst" ] || curl -fsSLO "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v$VKD3D_VER/vkd3d-proton-$VKD3D_VER.tar.zst"
+tar xf "dxvk-$DXVK_VER.tar.gz"
+tar --zstd -xf "vkd3d-proton-$VKD3D_VER.tar.zst"
+SYS="$WINEPREFIX/drive_c/windows"
+for f in dxgi d3d11 d3d10core; do
+    cp "dxvk-$DXVK_VER/x64/$f.dll" "$SYS/system32/"
+    cp "dxvk-$DXVK_VER/x32/$f.dll" "$SYS/syswow64/"
+done
+for f in d3d12 d3d12core; do
+    cp "vkd3d-proton-$VKD3D_VER/x64/$f.dll" "$SYS/system32/"
+    cp "vkd3d-proton-$VKD3D_VER/x86/$f.dll" "$SYS/syswow64/"
+done
+for f in dxgi d3d11 d3d10core d3d12 d3d12core; do
+    reg 'HKCU\Software\Wine\DllOverrides' /v "$f" /d native
+done
+
+log "WPF software rendering (WPF's D3D9 path draws transparent windows black under Wine)"
+reg 'HKCU\Software\Microsoft\Avalon.Graphics' /v DisableHWAcceleration /t REG_DWORD /d 1
+
+if [ "${1:-}" != "--no-dxo" ]; then
+    log "DxO PhotoLab 8 installer (click through the wizard; untick 'Start the application')"
+    ( cd "$INSTALLERS" && "$WINE" DxO_PhotoLab8_Setup.exe )
+    log "DxO FilmPack 7 installer (click through the wizard)"
+    ( cd "$INSTALLERS" && "$WINE" DxO_FilmPack7.exe )
+fi
+
+log "Wine compatibility shims (see src/*/ and README)"
+# Build with clang/lld if available, otherwise use the prebuilt DLLs shipped in src/.
+if command -v clang >/dev/null && command -v lld-link >/dev/null && command -v llvm-dlltool >/dev/null \
+   && command -v winedump >/dev/null; then
+    "$DXO_ROOT/src/mscms-proxy/build.sh" >/dev/null
+    "$DXO_ROOT/src/winrt-streamref/build.sh" >/dev/null
+fi
+# 1) WinRT RandomAccessStreamReference.CreateFromStream (needed by WinML -> DeepPRIME).
+cp "$DXO_ROOT/src/winrt-streamref/dxo-winrt-streamref.dll" "$SYS/system32/"
+reg 'HKLM\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.Streams.RandomAccessStreamReference' \
+    /v DllPath /d 'C:\windows\system32\dxo-winrt-streamref.dll'
+# 2) mscms display-profile query (removes the "ICC profile is invalid" popup); PhotoLab only.
+if [ -d "$DXO_PL_DIR" ]; then
+    cp "$DXO_ROOT/src/mscms-proxy/mscms.dll" "$DXO_PL_DIR/mscms.dll"
+    reg 'HKCU\Software\Wine\AppDefaults\DxO.PhotoLab.exe\DllOverrides' /v mscms /d native,builtin
+fi
+# 3) No Wine crash dialog: PhotoLab's WPF/WebView2 teardown throws after settings are saved.
+reg 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0
+
+log "Disable Edge/WebView2 updater services (they keep Wine running in the background)"
+for s in edgeupdate edgeupdatem; do
+    reg "HKLM\\System\\CurrentControlSet\\Services\\$s" /v Start /t REG_DWORD /d 4 || true
+done
+"$WINE" taskkill /f /im MicrosoftEdgeUpdate.exe >/dev/null 2>&1 || true
+
+log "Precompile .NET assemblies (faster PhotoLab start-up)"
+"$WINE" 'C:\windows\Microsoft.NET\Framework64\v4.0.30319\ngen.exe' executeQueuedItems >/dev/null 2>&1 || true
+"$WINE" 'C:\windows\Microsoft.NET\Framework\v4.0.30319\ngen.exe' executeQueuedItems >/dev/null 2>&1 || true
+
+log "Desktop integration"
+APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$APPS"
+for f in dxo-photolab8 dxo-filmpack7; do
+    sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/$f.desktop" > "$APPS/$f.desktop"
+done
+# Remove the duplicate plain-wine entries/desktop icons Wine generated during install.
+rm -f "$APPS/wine/Programs/DxO PhotoLab 8.desktop" "$APPS/wine/Programs/DxO FilmPack 7.desktop" \
+      "${XDG_DESKTOP_DIR:-$HOME/Desktop}/DxO PhotoLab 8.desktop" "${XDG_DESKTOP_DIR:-$HOME/Desktop}/DxO PhotoLab 8.lnk"
+update-desktop-database "$APPS" 2>/dev/null || true
+
+log "Done. Start with: $DXO_ROOT/bin/photolab   (or from the application menu)"
