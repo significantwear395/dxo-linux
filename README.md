@@ -3,7 +3,8 @@
 The **Windows builds** of DxO PhotoLab 8.22 and FilmPack 7.28 run under Wine.
 DXVK translates Direct3D 9/11 to Vulkan and vkd3d-proton translates Direct3D 12. DeepPRIME runs
 through WinML / ONNX Runtime / DirectML, so with vkd3d-proton it runs **on the GPU via Vulkan**.
-Two small Wine shims (sources in `src/`) fill in Windows APIs that Wine only stubs.
+Three small shims (sources in `src/`) fill in Windows APIs that Wine only stubs and work around a
+DXVK presentation gap.
 
 Tested 2026-11-01 on: CachyOS (kernel 7.3), GNOME 51 Wayland (Xwayland, 200 % scaling), Intel Core
 Ultra 7 255H / Arc 140T iGPU (Mesa 26.2.5 ANV, i915), wine-staging 11.21, DXVK 3.1.1,
@@ -77,7 +78,7 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
 | In-app web content | Edge WebView2 runtime (installed by DxO's MSI) |
 | FilmPack's Qt WebEngine (Chromium) pages | `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox --disable-gpu` (set by `bin/dxo-env.sh`) |
 
-### The two Wine shims (`src/`, freestanding C, built with clang + lld-link, no MinGW)
+### The three shims (`src/`, freestanding C, built with clang + lld-link, no MinGW)
 
 1. **`src/winrt-streamref/` → `C:\windows\system32\dxo-winrt-streamref.dll`**
    WinML loads each DeepPRIME network from an `InMemoryRandomAccessStream` through
@@ -94,6 +95,14 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
    and forwards the other 101 exports to Wine's real `mscms.dll`. It reports Wine's sRGB profile,
    which is correct on GNOME (the compositor colour-manages the display). Set
    `DXO_DISPLAY_ICC=<file in C:\windows\system32\spool\drivers\color or full path>` to report a different profile.
+3. **`src/d3d9-fullpresent/` → `PhotoLab dir\d3d9.dll`** (found before DXVK's `d3d9.dll` in system32, which it loads)
+   WPF renders with D3D9 `D3DSWAPEFFECT_COPY`. It redraws only dirty areas and presents just their bounding box
+   (`Present(rect, rect, hwnd, dirtyRegion)`). DXVK can't present part of a window through Vulkan, so it falls
+   back to GDI (`StretchBlt`, "Using GDI for swapchain presentation"). That lands underneath the Vulkan child
+   window showing the last full frame, so hover highlights in the top bar and the palette switcher stuck or
+   flickered. The proxy patches the vtables of DXVK's device and swap chain so every present covers the whole
+   back buffer. That is correct for `COPY`, since the back buffer always holds the complete frame. All other
+   exports are forwarded unchanged.
 
 ### All tweaks applied by `setup.sh`
 
@@ -110,7 +119,7 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
    would cover the popup. So `bin/dxo-env.sh` sets `DXVK_CONFIG="d3d9.deferSurfaceCreation = True"`.
 3. Windows 10 version (winetricks lowers it during the .NET install).
 4. `corefonts`: otherwise some UI characters render as boxes.
-5. The two shims above.
+5. The shims above.
 6. `HKCU\Software\Wine\WineDbg\ShowCrashDialog = 0`: PhotoLab's WPF/WebView2 teardown throws an
    unhandled .NET exception on exit, after settings and the database are saved. This only hides Wine's popup.
 7. EdgeUpdate services disabled (they keep `wineserver` alive forever); WebView2 itself keeps working.
@@ -130,7 +139,7 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
 | `prefix/` | Wine prefix (≈ 6 GB). PhotoLab: `drive_c/Program Files/DxO/DxO PhotoLab 8` |
 | `bin/` | `photolab`, `filmpack`, shared `dxo-env.sh` |
 | `setup.sh` | Reproducible from-scratch install |
-| `src/` | The two shims (source, `build.sh`, prebuilt DLL) |
+| `src/` | The three shims (source, `build.sh`, prebuilt DLL) |
 | `share/` | `.desktop` files + icons (installed to `~/.local/share/applications`, registered for RAW MIME types) |
 | `tools/` | `dml_test.py` + `run-dml-test.sh` (DirectML vs CPU), `gpu-time.sh` |
 | `installer/` | Original DxO installers (the Windows `.exe` files are used) |
@@ -161,6 +170,10 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
   check `DopCor.txt` for `selected inference device`, run `tools/run-dml-test.sh`, watch `tools/gpu-time.sh` during an export.
 * **UI too small/large**: `DXO_DPI=144 bin/photolab` (the value is stored in the prefix).
 * **Black dropdowns / menus**: start PhotoLab via `bin/photolab` (it sets `DXVK_CONFIG`, see tweak 2).
+* **Hover highlights stick / flicker (top bar, palette switcher)**: the `d3d9.dll` proxy is missing from the
+  PhotoLab folder (shim 3; a PhotoLab update may remove it). Re-run the shim step of `setup.sh` or copy
+  `src/d3d9-fullpresent/d3d9.dll` there. With `DXO_DEBUG=1`, DXVK's `DxO.PhotoLab_d3d9.log` must not contain
+  "Using GDI for swapchain presentation".
 * **Window stays black after closing**: the exit watchdog isn't running (PhotoLab started without
   `bin/photolab`). Run `source bin/dxo-env.sh && wineserver -k`.
 * **Black windows / broken UI drawing**: check that `d3d9` is overridden to `native` (DXVK). As a fallback, set

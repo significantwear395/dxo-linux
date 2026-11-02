@@ -76,6 +76,7 @@ if command -v clang >/dev/null && command -v lld-link >/dev/null && command -v l
    && command -v winedump >/dev/null; then
     "$DXO_ROOT/src/mscms-proxy/build.sh" >/dev/null
     "$DXO_ROOT/src/winrt-streamref/build.sh" >/dev/null
+    "$DXO_ROOT/src/d3d9-fullpresent/build.sh" >/dev/null
 fi
 # 1) WinRT RandomAccessStreamReference.CreateFromStream (needed by WinML -> DeepPRIME).
 cp "$DXO_ROOT/src/winrt-streamref/dxo-winrt-streamref.dll" "$SYS/system32/"
@@ -85,6 +86,10 @@ reg 'HKLM\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Storage.S
 if [ -d "$DXO_PL_DIR" ]; then
     cp "$DXO_ROOT/src/mscms-proxy/mscms.dll" "$DXO_PL_DIR/mscms.dll"
     reg 'HKCU\Software\Wine\AppDefaults\DxO.PhotoLab.exe\DllOverrides' /v mscms /d native,builtin
+    # 2b) d3d9 proxy: WPF's partial presents make DXVK fall back to GDI underneath its Vulkan
+    #     window (stale/flickering hover states); the proxy always presents the whole frame.
+    #     Loaded from PhotoLab's folder; it loads DXVK's d3d9.dll from system32.
+    cp "$DXO_ROOT/src/d3d9-fullpresent/d3d9.dll" "$DXO_PL_DIR/d3d9.dll"
 fi
 # 3) No Wine crash dialog: PhotoLab's WPF/WebView2 teardown throws after settings are saved.
 reg 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0
