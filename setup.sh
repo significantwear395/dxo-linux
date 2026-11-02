@@ -5,8 +5,7 @@
 #   ./setup.sh --no-dxo   # only prepare the prefix (runtimes + graphics layers)
 #
 # Requirements on the host: wine (>= 10, tested with wine-staging 11.21), winetricks,
-# curl, tar with zstd, a Vulkan driver (Mesa ANV/RADV or NVIDIA), and for OpenCL the
-# vendor ICD (e.g. intel-compute-runtime) + ocl-icd.
+# curl, tar with zstd, a Vulkan driver (Mesa ANV/RADV or NVIDIA).
 set -euo pipefail
 
 DXO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -38,14 +37,14 @@ winetricks -q --unattended dotnet48 vcrun2022 d3dcompiler_47 corefonts
 "$WINE" winecfg -v win10
 wait_wine 120
 
-log "DXVK $DXVK_VER (d3d11/dxgi) + vkd3d-proton $VKD3D_VER (d3d12)"
+log "DXVK $DXVK_VER (d3d9/d3d11/dxgi) + vkd3d-proton $VKD3D_VER (d3d12)"
 cd "$DL"
 [ -f "dxvk-$DXVK_VER.tar.gz" ] || curl -fsSLO "https://github.com/doitsujin/dxvk/releases/download/v$DXVK_VER/dxvk-$DXVK_VER.tar.gz"
 [ -f "vkd3d-proton-$VKD3D_VER.tar.zst" ] || curl -fsSLO "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v$VKD3D_VER/vkd3d-proton-$VKD3D_VER.tar.zst"
 tar xf "dxvk-$DXVK_VER.tar.gz"
 tar --zstd -xf "vkd3d-proton-$VKD3D_VER.tar.zst"
 SYS="$WINEPREFIX/drive_c/windows"
-for f in dxgi d3d11 d3d10core; do
+for f in d3d9 dxgi d3d11 d3d10core; do
     cp "dxvk-$DXVK_VER/x64/$f.dll" "$SYS/system32/"
     cp "dxvk-$DXVK_VER/x32/$f.dll" "$SYS/syswow64/"
 done
@@ -53,12 +52,16 @@ for f in d3d12 d3d12core; do
     cp "vkd3d-proton-$VKD3D_VER/x64/$f.dll" "$SYS/system32/"
     cp "vkd3d-proton-$VKD3D_VER/x86/$f.dll" "$SYS/syswow64/"
 done
-for f in dxgi d3d11 d3d10core d3d12 d3d12core; do
+for f in d3d9 dxgi d3d11 d3d10core d3d12 d3d12core; do
     reg 'HKCU\Software\Wine\DllOverrides' /v "$f" /d native
 done
 
-log "WPF software rendering (WPF's D3D9 path draws transparent windows black under Wine)"
-reg 'HKCU\Software\Microsoft\Avalon.Graphics' /v DisableHWAcceleration /t REG_DWORD /d 1
+# WPF draws its UI through Direct3D 9. With DXVK's d3d9 the hardware path renders correctly
+# (Wine's own d3d9 draws transparent windows black) and takes WPF's software rasterizer
+# off the CPU: zooming the viewer at 3840x2400 needs ~40% less CPU and no longer saturates
+# WPF's render thread. Set DisableHWAcceleration=1 to go back to software rendering.
+log "WPF hardware rendering (via DXVK d3d9)"
+reg 'HKCU\Software\Microsoft\Avalon.Graphics' /v DisableHWAcceleration /t REG_DWORD /d 0
 
 if [ "${1:-}" != "--no-dxo" ]; then
     log "DxO PhotoLab 8 installer (click through the wizard; untick 'Start the application')"

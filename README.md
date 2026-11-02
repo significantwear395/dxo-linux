@@ -1,7 +1,7 @@
 # DxO PhotoLab 8 + FilmPack 7 on Linux (with GPU-accelerated DeepPRIME)
 
 The **Windows builds** of DxO PhotoLab 8.22 and FilmPack 7.28 run under Wine.
-DXVK translates Direct3D 11 to Vulkan and vkd3d-proton translates Direct3D 12. DeepPRIME runs
+DXVK translates Direct3D 9/11 to Vulkan and vkd3d-proton translates Direct3D 12. DeepPRIME runs
 through WinML / ONNX Runtime / DirectML, so with vkd3d-proton it runs **on the GPU via Vulkan**.
 Two small Wine shims (sources in `src/`) fill in Windows APIs that Wine only stubs.
 
@@ -16,7 +16,7 @@ vkd3d-proton 3.1, .NET Framework 4.8.
 bin/photolab [file]        # or "DxO PhotoLab 8" from the app menu
 bin/filmpack [file]        # or "DxO FilmPack 7"
 DXO_DEBUG=1 bin/photolab   # with DXVK / vkd3d-proton / Wine error logs
-tools/run-dml-test.sh      # verify DirectML GPU inference + OpenCL inside the prefix
+tools/run-dml-test.sh      # verify DirectML GPU inference inside the prefix
 tools/gpu-time.sh          # GPU busy time of the running PhotoLab processes (DRM fdinfo, no root)
 ```
 
@@ -31,7 +31,7 @@ prefix changes the Host ID and uses another activation slot. Deactivate first, o
 |---|---|
 | Install (MSI + .NET custom actions, WebView2 download; FilmPack NSIS) | ✅ |
 | Activation of PhotoLab 8 and FilmPack 7 (by the owner) | ✅ |
-| PhotoLibrary / Customize UI, menus, preferences, palettes | ✅ (WPF software rendering, see tweaks) |
+| PhotoLibrary / Customize UI, menus, preferences, palettes | ✅ (WPF hardware rendering via DXVK d3d9, see tweaks) |
 | RAW decoding + image viewer (D3D11/D2D via DXVK) | ✅ Sony A7 III ARW |
 | DxO optics module download + lens correction | ✅ (Sony A7 III + FE 16-35 GM downloaded and applied) |
 | **DeepPRIME XD2s on the GPU** | ✅ `selected inference device is Intel(R) Graphics (ARL)`; export OK, output clean |
@@ -97,10 +97,14 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
 
 ### All tweaks applied by `setup.sh`
 
-1. DLL overrides `dxgi, d3d11, d3d10core, d3d12, d3d12core = native` (DXVK + vkd3d-proton). `d3d9` stays builtin.
-2. WPF software rendering: `HKCU\Software\Microsoft\Avalon.Graphics\DisableHWAcceleration = 1`. WPF's D3D9
-   hardware path draws transparent windows (splash, popups) black under Wine. Only the WPF chrome
-   is affected; image rendering and DeepPRIME still use the GPU.
+1. DLL overrides `d3d9, dxgi, d3d11, d3d10core, d3d12, d3d12core = native` (DXVK + vkd3d-proton).
+2. WPF hardware rendering: `HKCU\Software\Microsoft\Avalon.Graphics\DisableHWAcceleration = 0`. WPF draws
+   the whole UI, including the viewer's image tiles, through Direct3D 9. With Wine's own d3d9 the
+   hardware path draws transparent windows (splash, popups) black, so software rendering used to be
+   forced. With DXVK's d3d9 it renders correctly. Zooming the viewer at 3840×2400 then needs about
+   40 % less CPU (19.2 → 11.3 core-seconds for the same zoom sequence), and WPF's render thread is no
+   longer pegged (67 % → 27 % of a core). In software mode, WPF's rasterizer `wpfgfx` took 38 % of all
+   CPU while zooming.
 3. Windows 10 version (winetricks lowers it during the .NET install).
 4. `corefonts`: otherwise some UI characters render as boxes.
 5. The two shims above.
@@ -120,18 +124,18 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
 | `setup.sh` | Reproducible from-scratch install |
 | `src/` | The two shims (source, `build.sh`, prebuilt DLL) |
 | `share/` | `.desktop` files + icons (installed to `~/.local/share/applications`, registered for RAW MIME types) |
-| `tools/` | `dml_test.py` + `run-dml-test.sh` (DirectML vs CPU), `opencl_probe.py`, `gpu-time.sh` |
+| `tools/` | `dml_test.py` + `run-dml-test.sh` (DirectML vs CPU), `gpu-time.sh` |
 | `installer/` | Original DxO installers (the Windows `.exe` files are used) |
 
 Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.PhotoLab.txt`; `DopCor.txt` = export/DeepPRIME process).
 
 ## Known limitations
 
-* **OpenCL option greyed out.** PhotoLab's engine has the Khronos ICD loader built in and needs an ICD
-  registered under `HKLM\SOFTWARE\Khronos\OpenCL\Vendors`. Wine's `opencl.dll` is a thunk to the Linux
-  driver and can't act as a Windows ICD. Windows programs *can* use OpenCL through it
-  (`tools/opencl_probe.py` sees the Arc GPU), but DxO's loader can't. PhotoLab 8 already does its
-  GPU work through D3D12, so this is only the optional legacy toggle.
+* **OpenCL option greyed out ("Your graphics card does not support OpenCL").** This is by design in PL 8.22,
+  not a Wine problem. PhotoLab configures its engine with `OpenCLActivationForced` + `OpenCLLimitationD3D12`
+  (see `DopCor.txt`). With that pair, `DxO::Engine::Initialize` starts its Direct3D 12 GPU engine and never
+  initialises OpenCL, so no OpenCL device is ever probed. Adding an OpenCL ICD doesn't help: a Windows ICD on
+  top of Wine's `opencl.dll` was built and worked on both GPUs through the Khronos loader, but PhotoLab never loaded it.
 * **NPU / OpenVINO / QNN DeepPRIME devices** aren't offered. They come through Windows ML (Windows App
   SDK), which doesn't exist under Wine. DirectML on the GPU is used instead.
 * DeepPRIME on this iGPU is about 1.3× faster than the CPU (see above). It isn't Windows-driver speed.
@@ -147,5 +151,6 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
 * **DeepPRIME uses the CPU**: Preferences → Performance → DeepPRIME acceleration → `Intel(R) Graphics (ARL)`,
   check `DopCor.txt` for `selected inference device`, run `tools/run-dml-test.sh`, watch `tools/gpu-time.sh` during an export.
 * **UI too small/large**: `DXO_DPI=144 bin/photolab` (the value is stored in the prefix).
-* **Black windows**: make sure `DisableHWAcceleration` is `1`.
+* **Black windows / broken UI drawing**: check that `d3d9` is overridden to `native` (DXVK). As a fallback, set
+  `HKCU\Software\Microsoft\Avalon.Graphics\DisableHWAcceleration` to `1` (software WPF: slower zooming, but always correct).
 * **Updating DXVK / vkd3d-proton**: `DXVK_VER=x.y VKD3D_VER=x.y ./setup.sh --no-dxo`.

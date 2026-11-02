@@ -20,4 +20,3 @@ if [ ! -x "$T/python/python.exe" ]; then
     printf 'python312.zip\n.\nC:\\pytest\\site\nimport site\n' > "$T/python/python312._pth"
 fi
 "$WINE" 'C:\pytest\python\python.exe' -I "$("$WINE" winepath -w "$DXO_ROOT/tools/dml_test.py")"
-"$WINE" 'C:\pytest\python\python.exe' -I "$("$WINE" winepath -w "$DXO_ROOT/tools/opencl_probe.py")"
