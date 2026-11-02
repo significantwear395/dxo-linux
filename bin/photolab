@@ -6,4 +6,29 @@ source "$(dirname "$(readlink -f "$0")")/dxo-env.sh"
 dxo_sync_dpi
 cd "$DXO_PL_DIR"
 dxo_winargs "$@"
-exec "$WINE" DxO.PhotoLab.exe "${DXO_ARGS[@]}"
+
+# Under Wine PhotoLab never exits by itself. Its shutdown closes every service (database and
+# settings are saved) and logs "Closing service 'ServiceLocator'" last. Then the main thread
+# blocks inside WPF's window teardown, and the window just turns black. Watch the log for that
+# final line and end the process if it is still there DXO_EXIT_GRACE seconds later
+# (default 5; 0 disables the watchdog).
+LOG="$WINEPREFIX/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/DxO.PhotoLab.txt"
+GRACE="${DXO_EXIT_GRACE:-5}"
+
+"$WINE" DxO.PhotoLab.exe "${DXO_ARGS[@]}" &
+pid=$!
+if [ "$GRACE" != 0 ]; then
+    (
+        # tail -F follows PhotoLab's log rotation; --pid stops it when PhotoLab is gone.
+        grep -q -m1 "Closing service 'ServiceLocator'" \
+            < <(tail -n0 -F --pid="$pid" "$LOG" 2>/dev/null) || exit 0
+        for _ in $(seq $((GRACE * 2))); do
+            kill -0 "$pid" 2>/dev/null || exit 0
+            sleep 0.5
+        done
+        kill -TERM "$pid" 2>/dev/null || exit 0
+        sleep 2
+        kill -KILL "$pid" 2>/dev/null || true
+    ) &
+fi
+wait "$pid"

@@ -104,7 +104,10 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
    forced. With DXVK's d3d9 it renders correctly. Zooming the viewer at 3840×2400 then needs about
    40 % less CPU (19.2 → 11.3 core-seconds for the same zoom sequence), and WPF's render thread is no
    longer pegged (67 % → 27 % of a core). In software mode, WPF's rasterizer `wpfgfx` took 38 % of all
-   CPU while zooming.
+   CPU while zooming. WPF draws dropdowns and menus as layered windows: it renders them with D3D9 and
+   copies the pixels out via GDI, without ever presenting the swap chain it made for them. DXVK would
+   still create a Vulkan surface for that window, and Wine's never-presented, black Vulkan child window
+   would cover the popup. So `bin/dxo-env.sh` sets `DXVK_CONFIG="d3d9.deferSurfaceCreation = True"`.
 3. Windows 10 version (winetricks lowers it during the .NET install).
 4. `corefonts`: otherwise some UI characters render as boxes.
 5. The two shims above.
@@ -114,6 +117,11 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
 8. `ngen executeQueuedItems` so .NET assemblies are precompiled (faster start).
 9. Launchers: DPI follows `Xft.dpi` (`DXO_DPI=<n>` or `off` to override), shader caches in
    `~/.cache/dxo-photolab`, `winemenubuilder` disabled, Linux paths converted for "Open with".
+10. Exit watchdog in `bin/photolab`. Under Wine PhotoLab never exits by itself, in both software and
+   hardware WPF mode. Its shutdown closes every service (database and settings saved) and logs
+   `Closing service 'ServiceLocator'` last. Then the main thread blocks in WPF's window teardown, and
+   the window turns black. The launcher watches the log and ends the process 5 s after that line
+   (`DXO_EXIT_GRACE=<s>`, `0` disables it).
 
 ## Layout
 
@@ -139,7 +147,8 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
 * **NPU / OpenVINO / QNN DeepPRIME devices** aren't offered. They come through Windows ML (Windows App
   SDK), which doesn't exist under Wine. DirectML on the GPU is used instead.
 * DeepPRIME on this iGPU is about 1.3× faster than the CPU (see above). It isn't Windows-driver speed.
-* PhotoLab exits with an internal exception (hidden, harmless, see tweak 6).
+* PhotoLab doesn't exit by itself after closing (see tweak 10). Start it via `bin/photolab` or the menu entry so
+  the watchdog ends it; otherwise end it with `source bin/dxo-env.sh && wineserver -k`.
 * Analytics (Mixpanel) requests fail if your DNS blocks them; harmless.
 * System `wine-staging` updates can change behaviour. Re-test with `DXO_DEBUG=1`, or pin a build via `WINE=`.
   If a future Wine implements `RandomAccessStreamReference.CreateFromStream`, the streamref shim can be dropped.
@@ -151,6 +160,9 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
 * **DeepPRIME uses the CPU**: Preferences → Performance → DeepPRIME acceleration → `Intel(R) Graphics (ARL)`,
   check `DopCor.txt` for `selected inference device`, run `tools/run-dml-test.sh`, watch `tools/gpu-time.sh` during an export.
 * **UI too small/large**: `DXO_DPI=144 bin/photolab` (the value is stored in the prefix).
+* **Black dropdowns / menus**: start PhotoLab via `bin/photolab` (it sets `DXVK_CONFIG`, see tweak 2).
+* **Window stays black after closing**: the exit watchdog isn't running (PhotoLab started without
+  `bin/photolab`). Run `source bin/dxo-env.sh && wineserver -k`.
 * **Black windows / broken UI drawing**: check that `d3d9` is overridden to `native` (DXVK). As a fallback, set
   `HKCU\Software\Microsoft\Avalon.Graphics\DisableHWAcceleration` to `1` (software WPF: slower zooming, but always correct).
 * **Updating DXVK / vkd3d-proton**: `DXVK_VER=x.y VKD3D_VER=x.y ./setup.sh --no-dxo`.

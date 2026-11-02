@@ -46,6 +46,12 @@ export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$DXO_CACHE/dxvk}"
 # sandbox / GPU process enabled. Wine passes this Unix env var through to the app.
 export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:---no-sandbox --disable-gpu}"
 
+# WPF draws popups/menus as layered windows: it renders them with D3D9 and copies the pixels
+# out via GDI, without ever presenting the swap chain it created for them. DXVK would still
+# create a Vulkan surface for that window, and Wine's (never presented, black) Vulkan child
+# window then covers the popup. Create surfaces only on the first real Present instead.
+export DXVK_CONFIG="${DXVK_CONFIG:+$DXVK_CONFIG; }d3d9.deferSurfaceCreation = True"
+
 # Don't let Wine generate extra menu entries / desktop icons when DxO updates itself.
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
 
