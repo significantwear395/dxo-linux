@@ -52,7 +52,12 @@ prefix changes the Host ID and uses another activation slot. Deactivate first, o
 The GPU path is about 1.3× faster than the 16-core CPU and leaves the CPU free. The gain is modest
 because Intel's Windows driver ships DirectML *metacommands* (XMX-accelerated kernels). Those don't
 exist under vkd3d-proton, so DirectML falls back to its generic HLSL compute shaders. The synthetic
-test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU would gain more.
+test in `tools/dml_test.py` shows the same ratio.
+
+On a machine with an NVIDIA dGPU (RTX 5060 Laptop, driver 615) the same DirectML path is about 2.2× faster
+than the Arc 140T: sustained 8-layer 64-channel conv net at 1024×1024 (fp32), ≈135 ms vs ≈315 ms per
+inference (16-core CPU: ≈760 ms). The 3-iteration `tools/run-dml-test.sh` understates the dGPU, because
+it wakes from runtime suspend at minimum clocks. The launchers prefer the NVIDIA GPU (tweak 11).
 
 ## Options considered
 
@@ -131,6 +136,13 @@ test in `tools/dml_test.py` shows the same ratio. A discrete AMD/NVIDIA GPU woul
    `Closing service 'ServiceLocator'` last. Then the main thread blocks in WPF's window teardown, and
    the window turns black. The launcher watches the log and ends the process 5 s after that line
    (`DXO_EXIT_GRACE=<s>`, `0` disables it).
+11. GPU selection in `bin/dxo-env.sh`. PhotoLab picks GPUs itself: its D3D12 engine and DeepPRIME's auto
+   selection chose the Intel iGPU over an NVIDIA dGPU. So the launchers restrict what DXVK (D3D9/D3D11/DXGI)
+   and vkd3d-proton (D3D12: engine and DeepPRIME) expose, via `DXVK_FILTER_DEVICE_NAME` /
+   `VKD3D_FILTER_DEVICE_NAME`. With the default `DXO_GPU=auto`, that's the NVIDIA GPU if its kernel driver
+   (`/proc/driver/nvidia/gpus`) and Vulkan ICD are present, otherwise every GPU. `DXO_GPU=nvidia|intel|amd|
+   <name substring>|all` overrides. The dGPU then stays powered while PhotoLab runs; use `DXO_GPU=intel` to
+   save battery.
 
 ## Layout
 
@@ -166,7 +178,8 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
 
 * **Nothing appears / "already running"**: PhotoLab is single-instance. `source bin/dxo-env.sh && wineserver -k`.
 * **DeepPRIME export fails with 0x80004001**: the streamref shim isn't registered (check the `DllPath` above).
-* **DeepPRIME uses the CPU**: Preferences → Performance → DeepPRIME acceleration → `Intel(R) Graphics (ARL)`,
+* **DeepPRIME uses the CPU**: Preferences → Performance → DeepPRIME acceleration → *Auto* or the GPU (with an
+  NVIDIA dGPU only that one is listed, see tweak 11),
   check `DopCor.txt` for `selected inference device`, run `tools/run-dml-test.sh`, watch `tools/gpu-time.sh` during an export.
 * **UI too small/large**: `DXO_DPI=144 bin/photolab` (the value is stored in the prefix).
 * **Black dropdowns / menus**: start PhotoLab via `bin/photolab` (it sets `DXVK_CONFIG`, see tweak 2).

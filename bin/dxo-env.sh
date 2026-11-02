@@ -46,6 +46,31 @@ export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$DXO_CACHE/dxvk}"
 # sandbox / GPU process enabled. Wine passes this Unix env var through to the app.
 export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:---no-sandbox --disable-gpu}"
 
+# GPU selection. PhotoLab picks GPUs on its own (its D3D12 engine and DeepPRIME chose the
+# Intel iGPU over an NVIDIA dGPU), so restrict what DXVK (D3D9/D3D11/DXGI) and vkd3d-proton
+# (D3D12, i.e. the engine and DeepPRIME via DirectML) expose instead:
+#   DXO_GPU=auto (default)  NVIDIA if its driver and Vulkan ICD are present, else all GPUs
+#   DXO_GPU=nvidia|intel|amd|<device name substring>|all
+# An explicit DXVK_FILTER_DEVICE_NAME / VKD3D_FILTER_DEVICE_NAME still wins.
+_dxo_gpu="${DXO_GPU:-auto}"
+if [ "$_dxo_gpu" = auto ]; then
+    _dxo_gpu=all
+    if [ -n "$(ls -A /proc/driver/nvidia/gpus 2>/dev/null)" ] &&
+       { [ -e /usr/share/vulkan/icd.d/nvidia_icd.json ] || [ -e /etc/vulkan/icd.d/nvidia_icd.json ]; }; then
+        _dxo_gpu=nvidia
+    fi
+fi
+case "$_dxo_gpu" in
+    nvidia) _dxo_gpu=NVIDIA ;;
+    intel)  _dxo_gpu=Intel ;;
+    amd)    _dxo_gpu=AMD ;;
+esac
+if [ "$_dxo_gpu" != all ]; then
+    export DXVK_FILTER_DEVICE_NAME="${DXVK_FILTER_DEVICE_NAME:-$_dxo_gpu}"
+    export VKD3D_FILTER_DEVICE_NAME="${VKD3D_FILTER_DEVICE_NAME:-$_dxo_gpu}"
+fi
+unset _dxo_gpu
+
 # WPF draws popups/menus as layered windows: it renders them with D3D9 and copies the pixels
 # out via GDI, without ever presenting the swap chain it created for them. DXVK would still
 # create a Vulkan surface for that window, and Wine's (never presented, black) Vulkan child
