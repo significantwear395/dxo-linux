@@ -47,6 +47,7 @@ prefix changes the Host ID and uses another activation slot. Deactivate first, o
 | FilmPack tools inside PhotoLab (grain, frames, vignetting, film filters, …) | ✅ unlocked and rendering |
 | FilmPack 7 standalone (Qt 6): film presets, preview, DxO Hub web page | ✅ |
 | HiDPI (Xwayland native scaling, 192 dpi) | ✅ auto-detected by the launchers |
+| Native Wayland (Wine's `winewayland.drv`, fractional scaling) | 🧪 default on Wayland sessions since 2026-11-04, being tested; `DXO_WAYLAND=0` = Xwayland |
 | In-app web content (Edge WebView2 runtime 145) | ✅ starts and renders |
 
 ### DeepPRIME performance (24 MP Sony A7 III ARW, ISO 400, DeepPRIME XD2s, full-size JPEG export)
@@ -224,7 +225,8 @@ Windows App SDK and Microsoft Store downloads).
    unhandled .NET exception on exit, after settings and the database are saved. This only hides Wine's popup.
 7. EdgeUpdate services disabled (they keep `wineserver` alive forever); WebView2 itself keeps working.
 8. `ngen executeQueuedItems` so .NET assemblies are precompiled (faster start).
-9. Launchers: DPI follows `Xft.dpi` (`DXO_DPI=<n>` or `off` to override), shader caches in
+9. Launchers: DPI follows the desktop (Wayland: 96 × the primary monitor's scale from GNOME's DisplayConfig;
+   X11: `Xft.dpi`; `DXO_DPI=<n>` or `off` to override), shader caches in
    `~/.cache/dxo-photolab`, `winemenubuilder` disabled, Linux paths converted for "Open with".
 10. Exit watchdog in `bin/photolab`. Under Wine PhotoLab never exits by itself, in both software and
    hardware WPF mode. Its shutdown closes every service (database and settings saved) and logs
@@ -238,6 +240,15 @@ Windows App SDK and Microsoft Store downloads).
    (`/proc/driver/nvidia/gpus`) and Vulkan ICD are present, otherwise every GPU. `DXO_GPU=nvidia|intel|amd|
    <name substring>|all` overrides. The dGPU then stays powered while PhotoLab runs; use `DXO_GPU=intel` to
    save battery.
+12. Display driver in `bin/dxo-env.sh` (`dxo_select_display`). On a Wayland session the launchers hide
+   `DISPLAY` from Wine, so Wine uses its native Wayland driver instead of X11 on Xwayland. Wine 11's driver
+   supports fractional scaling (`wp_fractional_scale_v1` + `wp_viewporter`), real popups (`xdg_popup`), text
+   input, cursor shapes and Wayland colour management. The DPI then follows the primary monitor's scale
+   (tweak 9), so PhotoLab renders at, e.g., 128 DPI on a 133 % screen and Wine shows its pixels 1:1 instead
+   of having GNOME stretch a 96 DPI window. The first Wine process of a session picks the driver, so the
+   switch happens before the DPI sync. GNOME lacks two optional protocols Wine logs about at start-up:
+   window icons (`xdg_toplevel_icon_manager_v1`) and full clipboard sync (`zwlr_data_control_manager_v1`;
+   copy/paste works while a Wine window has focus). `DXO_WAYLAND=0` goes back to X11/Xwayland.
 
 ## Layout
 
@@ -284,6 +295,9 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
   NVIDIA dGPU only that one is listed, see tweak 11),
   check `DopCor.txt` for `selected inference device`, run `tools/run-dml-test.sh`, watch `tools/gpu-time.sh` during an export.
 * **UI too small/large**: `DXO_DPI=144 bin/photolab` (the value is stored in the prefix).
+* **Problems with native Wayland** (popups, menus, dialogs placed oddly, drag & drop, blurry or wrongly sized
+  UI): compare with `DXO_WAYLAND=0 bin/photolab` (X11 via Xwayland). Close all DxO windows first; the first
+  Wine process decides the display driver for the session (`source bin/dxo-env.sh && wineserver -k`).
 * **Black dropdowns / menus**: start PhotoLab via `bin/photolab` (it sets `DXVK_CONFIG`, see tweak 2).
 * **Hover highlights stick / flicker (top bar, palette switcher)**: the `d3d9.dll` proxy is missing from the
   PhotoLab folder (shim 3; a PhotoLab update may remove it). Re-run the shim step of `setup.sh` or copy

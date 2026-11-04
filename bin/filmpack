@@ -3,6 +3,7 @@
 # Usage: filmpack [image ...]
 set -e
 source "$(dirname "$(readlink -f "$0")")/dxo-env.sh"
+dxo_select_display
 dxo_sync_dpi
 cd "$DXO_FP_DIR"
 dxo_winargs "$@"

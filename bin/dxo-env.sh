@@ -83,14 +83,42 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.
 DXO_PL_DIR="$WINEPREFIX/drive_c/Program Files/DxO/DxO PhotoLab 8"
 DXO_FP_DIR="$WINEPREFIX/drive_c/Program Files/DxO/DxO FilmPack 7"
 
-# Match Wine's DPI to the desktop's X11 DPI (GNOME/KDE publish it as Xft.dpi; with
-# Xwayland native scaling at 200% this is 192). Without this the UI is half-size on
-# HiDPI screens. DXO_DPI=<n> forces a value, DXO_DPI=off leaves the prefix alone.
+# Display server. On a Wayland session Wine uses its native Wayland driver (winewayland.drv)
+# instead of X11 via Xwayland; DXO_WAYLAND=0 keeps X11. Wine picks Wayland when DISPLAY is unset,
+# so the launchers hide DISPLAY from every Wine process (xrdb below still reads the X11 DPI).
+# Call this before the first Wine command: the first Wine process decides the display driver
+# for the whole Wine session.
+dxo_select_display() {
+    DXO_X11_DISPLAY="${DXO_X11_DISPLAY:-${DISPLAY:-}}"
+    if [ "${DXO_WAYLAND:-1}" != 0 ] && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        unset DISPLAY
+    fi
+}
+
+# Match Wine's DPI to the desktop. X11 (Xwayland): the X11 DPI (GNOME/KDE publish it as Xft.dpi; with
+# Xwayland native scaling at 200% this is 192). Wayland: 96 x the primary monitor's scale (GNOME:
+# Mutter's DisplayConfig; else Xft.dpi). Wine's Wayland driver renders DPI-aware windows at this DPI
+# and scales them by monitor scale x 96 / DPI, so the primary monitor gets them 1:1 (sharp), also with
+# fractional scaling. Without this the UI is half-size on HiDPI screens. DXO_DPI=<n> forces a
+# value, DXO_DPI=off leaves the prefix alone.
+dxo_wayland_dpi() {
+    python3 -I - 2>/dev/null <<'PY'
+from gi.repository import Gio
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+state = bus.call_sync('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig', 'org.gnome.Mutter.DisplayConfig',
+                      'GetCurrentState', None, None, Gio.DBusCallFlags.NONE, 2000, None).unpack()
+scales = [lm[2] for lm in state[2] if lm[4]] or [lm[2] for lm in state[2]]
+print(round(96 * scales[0]))
+PY
+}
+
 dxo_sync_dpi() {
     local dpi="${DXO_DPI:-auto}" stamp="$WINEPREFIX/.dxo-dpi"
     [ "$dpi" = "off" ] && return 0
     if [ "$dpi" = "auto" ]; then
-        dpi="$(xrdb -query 2>/dev/null | awk '/^Xft\.dpi:/ {printf "%d", $2; exit}')"
+        dpi=
+        [ -z "${DISPLAY:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ] && dpi="$(dxo_wayland_dpi)"
+        [ -n "$dpi" ] || dpi="$(DISPLAY="${DXO_X11_DISPLAY:-${DISPLAY:-}}" xrdb -query 2>/dev/null | awk '/^Xft\.dpi:/ {printf "%d", $2; exit}')"
         [ -n "$dpi" ] || return 0
     fi
     [ "$(cat "$stamp" 2>/dev/null)" = "$dpi" ] && return 0
