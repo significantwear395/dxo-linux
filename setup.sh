@@ -77,6 +77,11 @@ if command -v clang >/dev/null && command -v lld-link >/dev/null && command -v l
     "$DXO_ROOT/src/mscms-proxy/build.sh" >/dev/null
     "$DXO_ROOT/src/winrt-streamref/build.sh" >/dev/null
     "$DXO_ROOT/src/d3d9-fullpresent/build.sh" >/dev/null
+    "$DXO_ROOT/src/winml-bridge/build.sh" >/dev/null
+fi
+# Native inference server (needs a C compiler and ONNX Runtime; see README "Native inference").
+if command -v cc >/dev/null && [ -e /usr/include/onnxruntime/onnxruntime_c_api.h ]; then
+    "$DXO_ROOT/src/inferd/build.sh" >/dev/null || echo "warning: building dxo-inferd failed" >&2
 fi
 # 1) WinRT RandomAccessStreamReference.CreateFromStream (needed by WinML -> DeepPRIME).
 cp "$DXO_ROOT/src/winrt-streamref/dxo-winrt-streamref.dll" "$SYS/system32/"
@@ -90,6 +95,9 @@ if [ -d "$DXO_PL_DIR" ]; then
     #     window (stale/flickering hover states); the proxy always presents the whole frame.
     #     Loaded from PhotoLab's folder; it loads DXVK's d3d9.dll from system32.
     cp "$DXO_ROOT/src/d3d9-fullpresent/d3d9.dll" "$DXO_PL_DIR/d3d9.dll"
+    # 2c) WinML bridge: PhotoLab's neural networks run natively in dxo-inferd (CUDA / OpenVINO).
+    #     The original WinML stays next to it as Microsoft.AI.MachineLearning.orig.dll.
+    dxo_install_winml_bridge
 fi
 # 3) No Wine crash dialog: PhotoLab's WPF/WebView2 teardown throws after settings are saved.
 reg 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0

@@ -6,6 +6,9 @@ source "$(dirname "$(readlink -f "$0")")/dxo-env.sh"
 dxo_sync_dpi
 cd "$DXO_PL_DIR"
 dxo_winargs "$@"
+dxo_install_winml_bridge
+dxo_start_inferd
+trap dxo_stop_inferd EXIT
 
 # Under Wine PhotoLab never exits by itself. Its shutdown closes every service (database and
 # settings are saved) and logs "Closing service 'ServiceLocator'" last. Then the main thread

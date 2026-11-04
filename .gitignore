@@ -7,3 +7,5 @@
 *.lib
 *.exp
 vkd3d-proton.cache*
+/src/inferd/dxo-inferd
+/src/winml-bridge/test/*.exe

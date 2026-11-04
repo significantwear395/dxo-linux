@@ -111,3 +111,70 @@ dxo_winargs() {
         fi
     done
 }
+
+# ---------------------------------------------------------------- native inference
+# PhotoLab runs its neural networks (DeepPRIME, ...) through WinML. src/winml-bridge replaces
+# WinML in PhotoLab's folder and hands every model to dxo-inferd (src/inferd), which runs it
+# natively: CUDA on NVIDIA, OpenVINO on the Intel GPU or NPU. Without a running dxo-inferd the
+# bridge passes everything to the original WinML (DirectML on vkd3d-proton), as before.
+#   DXO_INFERENCE=auto  follow the GPU choice above: NVIDIA -> CUDA, else the Intel GPU (OpenVINO),
+#                       else the NPU; DXO_GPU=intel -> Intel GPU, else NPU (the dGPU stays asleep).
+#                       Measured (RTX 5060 Laptop + Arc 140T + NPU): DeepPRIME XD2s export 19 s (cuda),
+#                       24 s (gpu), 27 s (npu), 31 s (DirectML on the RTX 5060).
+#                 cuda | gpu | npu | cpu    use that dxo-inferd backend (or a list: gpu,cuda)
+#                 dml   original WinML / DirectML
+DXO_INFERD="$DXO_ROOT/src/inferd/dxo-inferd"
+DXO_WINML_BRIDGE="$DXO_ROOT/src/winml-bridge/Microsoft.AI.MachineLearning.dll"
+export DXO_WINML_BRIDGE_LOG="${DXO_WINML_BRIDGE_LOG:-$DXO_CACHE/logs/winml-bridge.log}"
+
+# Keep the bridge installed: a DxO update puts the original WinML back in place, which then
+# becomes the new Microsoft.AI.MachineLearning.orig.dll.
+dxo_install_winml_bridge() {
+    local cur="$DXO_PL_DIR/Microsoft.AI.MachineLearning.dll" orig="$DXO_PL_DIR/Microsoft.AI.MachineLearning.orig.dll"
+    [ -f "$DXO_WINML_BRIDGE" ] && [ -f "$cur" ] || return 0
+    if ! grep -qa 'winml-bridge: ' "$cur"; then
+        mv -f "$cur" "$orig"
+    fi
+    [ -f "$orig" ] || return 0
+    cmp -s "$DXO_WINML_BRIDGE" "$cur" || cp -f "$DXO_WINML_BRIDGE" "$cur"
+}
+
+# Start dxo-inferd for this PhotoLab run (sets DXO_INFERD_SOCKET / DXO_INFERD_PID). It takes the
+# first backend of the list that passes a self-test; if none does, it exits and PhotoLab uses
+# DirectML. (No CPU fallback in auto: DirectML on a GPU is faster than that.)
+dxo_start_inferd() {
+    local want="${DXO_INFERENCE:-auto}" backend sock log
+    DXO_INFERD_PID=
+    [ "$want" = dml ] && return 0
+    [ -x "$DXO_INFERD" ] || return 0
+    backend="$want"
+    if [ "$want" = auto ]; then
+        case "${VKD3D_FILTER_DEVICE_NAME:-}" in
+            Intel) backend=gpu,npu ;;
+            *)     backend=cuda,gpu,npu ;;
+        esac
+    fi
+    sock="${XDG_RUNTIME_DIR:-/tmp}/dxo-inferd-$$.sock"
+    log="$DXO_CACHE/logs/dxo-inferd.log"
+    mkdir -p "$DXO_CACHE/logs"
+    DXO_INFERD_CACHE="$DXO_CACHE/inferd" "$DXO_INFERD" serve --socket "$sock" --backend "$backend" >"$log" 2>&1 &
+    DXO_INFERD_PID=$!
+    for _ in $(seq 300); do  # up to 15 s: CUDA/OpenVINO initialisation + self-test
+        [ -S "$sock" ] && break
+        kill -0 "$DXO_INFERD_PID" 2>/dev/null || break
+        sleep 0.05
+    done
+    if [ -S "$sock" ]; then
+        export DXO_INFERD_SOCKET="$sock"
+    else
+        kill "$DXO_INFERD_PID" 2>/dev/null
+        DXO_INFERD_PID=
+        echo "dxo-inferd: backend '$backend' unavailable, PhotoLab uses DirectML (see $log)" >&2
+    fi
+}
+
+dxo_stop_inferd() {
+    [ -n "${DXO_INFERD_PID:-}" ] && kill "$DXO_INFERD_PID" 2>/dev/null
+    [ -n "${DXO_INFERD_SOCKET:-}" ] && rm -f "$DXO_INFERD_SOCKET"
+    return 0
+}

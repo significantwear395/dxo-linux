@@ -1,14 +1,18 @@
 # DxO PhotoLab 8 + FilmPack 7 on Linux (with GPU-accelerated DeepPRIME)
 
 The **Windows builds** of DxO PhotoLab 8.22 and FilmPack 7.28 run under Wine.
-DXVK translates Direct3D 9/11 to Vulkan and vkd3d-proton translates Direct3D 12. DeepPRIME runs
-through WinML / ONNX Runtime / DirectML, so with vkd3d-proton it runs **on the GPU via Vulkan**.
+DXVK translates Direct3D 9/11 to Vulkan and vkd3d-proton translates Direct3D 12. DeepPRIME and
+PhotoLab's other neural networks run **natively on Linux**: a WinML replacement hands every network to
+`dxo-inferd`, which runs it with OpenVINO on the Intel GPU (or NPU) or with CUDA on an NVIDIA GPU.
+That makes DeepPRIME 2–4× faster than DirectML on vkd3d-proton, which stays available as a fallback.
+The Intel NPU works too (slower than either GPU, but it leaves both free).
 Three small shims (sources in `src/`) fill in Windows APIs that Wine only stubs and work around a
 DXVK presentation gap.
 
 Tested 2026-11-01 on: CachyOS (kernel 7.3), GNOME 51 Wayland (Xwayland, 200 % scaling), Intel Core
 Ultra 7 255H / Arc 140T iGPU (Mesa 26.2.5 ANV, i915), wine-staging 11.21, DXVK 3.1.1,
-vkd3d-proton 3.1, .NET Framework 4.8.
+vkd3d-proton 3.1, .NET Framework 4.8. Native inference (2026-11-04): OpenVINO 2026.4.1,
+ONNX Runtime 1.29.0 (CUDA 13.4, cuDNN 9.27), RTX 5060 Laptop GPU (driver 615).
 
 ## Quick start
 
@@ -19,6 +23,8 @@ bin/filmpack [file]        # or "DxO FilmPack 7"
 DXO_DEBUG=1 bin/photolab   # with DXVK / vkd3d-proton / Wine error logs
 tools/run-dml-test.sh      # verify DirectML GPU inference inside the prefix
 tools/gpu-time.sh          # GPU busy time of the running PhotoLab processes (DRM fdinfo, no root)
+DXO_INFERENCE=dml bin/photolab   # DeepPRIME through the original DirectML path (see "Native inference")
+src/inferd/dxo-inferd list       # which native inference backends work on this machine
 ```
 
 **Activation**: enter your DxO code (or a 30-day trial key) on first start. Licensing goes through
@@ -36,6 +42,7 @@ prefix changes the Host ID and uses another activation slot. Deactivate first, o
 | RAW decoding + image viewer (D3D11/D2D via DXVK) | ✅ Sony A7 III ARW |
 | DxO optics module download + lens correction | ✅ (Sony A7 III + FE 16-35 GM downloaded and applied) |
 | **DeepPRIME XD2s on the GPU** | ✅ `selected inference device is Intel(R) Graphics (ARL)`; export OK, output clean |
+| **DeepPRIME XD2s, native inference** (CUDA on RTX 5060, OpenVINO on Arc 140T or the NPU) | ✅ same output as DirectML (≥ 52 dB PSNR); exports 1.6× (NVIDIA) / 3.8× (Intel) faster |
 | DeepPRIME acceleration setting | ✅ offers *Auto / Use CPU only / Intel(R) Graphics (ARL)* (GPU listed as fully supported) |
 | FilmPack tools inside PhotoLab (grain, frames, vignetting, film filters, …) | ✅ unlocked and rendering |
 | FilmPack 7 standalone (Qt 6): film presets, preview, DxO Hub web page | ✅ |
@@ -59,6 +66,52 @@ than the Arc 140T: sustained 8-layer 64-channel conv net at 1024×1024 (fp32), �
 inference (16-core CPU: ≈760 ms). The 3-iteration `tools/run-dml-test.sh` understates the dGPU, because
 it wakes from runtime suspend at minimum clocks. The launchers prefer the NVIDIA GPU (tweak 11).
 
+### Native inference: DeepPRIME with CUDA / OpenVINO / NPU (`DXO_INFERENCE`)
+
+Same DeepPRIME XD2s full-size JPEG export of a 24 MP Sony ARW (54 tiles of 768×768), Core Ultra 7 255H
+(Arc 140T, NPU "Intel AI Boost") + RTX 5060 Laptop GPU on its full power supply (100–115 W limit):
+
+| PhotoLab's engine on | DeepPRIME on | whole export | DeepPRIME inference |
+|---|---|---|---|
+| RTX 5060 | DirectML → vkd3d-proton (old path) | 31 s | |
+| RTX 5060 | **CUDA, RTX 5060** (`auto`) | **19 s** | **4.2 s** (65 ms/tile) |
+| RTX 5060 | OpenVINO, Arc 140T (`DXO_INFERENCE=gpu`) | 24 s | 9.7 s |
+| RTX 5060 | OpenVINO, NPU (`DXO_INFERENCE=npu`) | 27 s (36 s the first time: compile) | 14.1 s |
+| RTX 5060 | ONNX Runtime CPU, 16 threads (`DXO_INFERENCE=cpu`) | 113 s | |
+| Arc 140T (`DXO_GPU=intel`) | DirectML → vkd3d-proton (old path) | 84 s | |
+| Arc 140T (`DXO_GPU=intel`) | **OpenVINO, Arc 140T** (`auto`) | **22 s** | 9.4 s |
+| Arc 140T (`DXO_GPU=intel`) | OpenVINO, NPU (`DXO_INFERENCE=npu`) | 27 s | 14.0 s |
+
+All exports match the DirectML output (52–53.5 dB PSNR; the differences are float rounding).
+
+* **CUDA** needed one fix. The DeepPRIME network that PhotoLab picks for an NVIDIA engine is fp16 inside and
+  upsamples with four `ConvTranspose` layers that use `auto_pad=SAME` (tf2onnx's translation of TensorFlow's
+  `conv2d_transpose`). ONNX Runtime's CUDA EP refuses `auto_pad` on `ConvTranspose` ("may lead to asymmetric
+  padding") and ran those layers on the CPU, with fp16↔fp32 casts and copies around them: 181 of 265 ms per
+  tile. `dxo-inferd` rewrites such nodes before creating a CUDA session. SAME padding depends only on kernel,
+  stride, dilation and output padding, so it becomes explicit symmetric `pads`, plus a `Slice` when the total
+  is odd. `dxo-inferd check --backend cuda --model M.onnx` compares a backend with the CPU running the original graph.
+* **OpenVINO** uses the Arc's XMX units, which DirectML can't reach under vkd3d-proton (no metacommands). It runs
+  fp32 networks in fp16 internally, without visible effect.
+* **NPU**: about half as fast as the Arc and a third as fast as CUDA here, but it keeps both GPUs free. Its first use
+  of a network compiles it for about 10 s (cached afterwards).
+* `auto` follows the GPU PhotoLab's engine uses (`DXO_GPU`): NVIDIA → CUDA (then Arc, then NPU); `DXO_GPU=intel` →
+  Arc (then NPU), so the dGPU stays asleep.
+* On a weaker (USB-C) power supply this laptop caps the RTX 5060 at 30 W (`nvidia-smi`: "SW Power Cap"). The
+  cTGP offset in TUXEDO Control Center doesn't lift that. Synthetic numbers then drop to about 60 % of the table below.
+
+Synthetic 8-layer 64-channel conv net at 1024×1024 (`dxo-inferd bench`, model from
+`tools/make-bench-model.py`), median per inference:
+
+| | fp32 | fp16 |
+|---|---|---|
+| DirectML → vkd3d-proton, RTX 5060 | ≈ 135 ms | not supported (WinML rejects fp16 models on vkd3d-proton) |
+| DirectML → vkd3d-proton, Arc 140T | ≈ 315 ms | not supported |
+| CUDA (ONNX Runtime 1.29, cuDNN 9, NHWC), RTX 5060 | 71 ms (30 W: 120 ms) | 33 ms (30 W: 52 ms) |
+| OpenVINO 2026.4, Arc 140T | 35 ms | 33 ms |
+| OpenVINO 2026.4, NPU (compiled per tile size, 2–5 s) | 136 ms | 114 ms |
+| ONNX Runtime CPU, 16 threads | ≈ 700 ms | |
+
 ## Options considered
 
 | Option | Verdict |
@@ -78,7 +131,7 @@ it wakes from runtime suspend at minimum clocks. The launchers prefer the NVIDIA
 | Fonts WPF can see (`C:\windows\Fonts` is empty in a new prefix) | `winetricks corefonts` |
 | Viewer: SharpDX D3D11 + Direct2D + DirectWrite | DXVK `d3d11/dxgi` + Wine `d2d1/dwrite` |
 | Engine GPU compute + rasterization (D3D12) | vkd3d-proton `d3d12/d3d12core` (SM 6.8 on ANV) |
-| **DeepPRIME**: `LibInferenceWinML.dll` → WinML (`Microsoft.AI.MachineLearning.dll`) → ONNX Runtime → `DirectML.dll` 1.15 → D3D12 | vkd3d-proton, **plus `dxo-winrt-streamref.dll`** (below) |
+| **DeepPRIME**: `LibInferenceWinML.dll` → WinML (`Microsoft.AI.MachineLearning.dll`) → ONNX Runtime → `DirectML.dll` 1.15 → D3D12 | **WinML bridge → `dxo-inferd`** (OpenVINO / CUDA, below); fallback: original WinML on vkd3d-proton, plus `dxo-winrt-streamref.dll` |
 | Display ICC profile query (`mscms!WcsGetDefaultColorProfile`) | **`mscms.dll` proxy** (below) |
 | In-app web content | Edge WebView2 runtime (installed by DxO's MSI) |
 | FilmPack's Qt WebEngine (Chromium) pages | `QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox --disable-gpu` (set by `bin/dxo-env.sh`) |
@@ -108,6 +161,48 @@ it wakes from runtime suspend at minimum clocks. The launchers prefer the NVIDIA
    flickered. The proxy patches the vtables of DXVK's device and swap chain so every present covers the whole
    back buffer. That is correct for `COPY`, since the back buffer always holds the complete frame. All other
    exports are forwarded unchanged.
+
+### Native inference (`src/winml-bridge/` + `src/inferd/`)
+
+PhotoLab runs all its networks through `LibInferenceWinML.dll`, which uses WinML's public API: a
+`LearningModelDevice` made from PhotoLab's own D3D12 compute queue, `LearningModel::LoadFromStream`
+(the network is decrypted in memory), and sessions and bindings with **CPU tensors**. It writes
+inputs through `ITensorNative` and reads outputs with `GetAsVectorView`. Because no D3D12 resources
+cross that API, the whole of WinML can be replaced:
+
+* **`src/winml-bridge/` → `PhotoLab dir\Microsoft.AI.MachineLearning.dll`** (the original is kept as
+  `Microsoft.AI.MachineLearning.orig.dll`). A WinML implementation in freestanding C: learning models, devices,
+  sessions, session options, bindings, evaluation results, all tensor types, and the WinRT collections and
+  async operations they use. Interface IDs are generated from the WinML NuGet package's ABI header
+  (`gen_iids.py`). It sends each model and evaluation to `dxo-inferd` over a Unix socket (Wine's
+  Winsock supports `AF_UNIX`). If `$DXO_INFERD_SOCKET` is unset or nothing answers, it loads the
+  original WinML and passes every call through, so DirectML works exactly as before.
+* **`src/inferd/` → `dxo-inferd`** (native Linux, ONNX Runtime C API + OpenVINO C API). Backends: `gpu` /
+  `npu` / `ov-cpu` (OpenVINO), `cuda` / `cpu` (ONNX Runtime). It reads the model's inputs and outputs from
+  the ONNX file itself, so WinML's feature descriptors can be answered without a session. Before it opens
+  its socket it runs a one-node self-test on the chosen backend. OpenVINO's compiled networks are cached
+  in `~/.cache/dxo-photolab/inferd` (70–100 MB per DeepPRIME variant and device; delete freely). With "Use CPU only"
+  in PhotoLab's preferences, WinML gets a CPU device and the bridge runs that session on the `cpu` backend.
+* **`bin/photolab`** reinstalls the bridge if a DxO update replaced it, starts `dxo-inferd` with
+  `DXO_INFERENCE` (below) for that run, and stops it afterwards. Logs: `~/.cache/dxo-photolab/logs/winml-bridge.log`
+  and `dxo-inferd.log` (`DXO_WINML_BRIDGE_VERBOSE=1`, `DXO_INFERD_VERBOSE=1` log every call).
+
+| `DXO_INFERENCE` | DeepPRIME runs on |
+|---|---|
+| `auto` (default) | follows `DXO_GPU`: NVIDIA → CUDA, else OpenVINO on the Intel GPU, else the NPU; `DXO_GPU=intel` → Intel GPU, else NPU (the dGPU stays asleep); DirectML if none works |
+| `gpu`, `npu`, `cuda`, `cpu` | that backend; a list such as `gpu,cuda` takes the first that works |
+| `dml` | the original WinML / DirectML path |
+
+Packages (Arch / CachyOS): `openvino openvino-intel-gpu-plugin` (Intel GPU, needs `intel-compute-runtime`),
+`openvino-intel-npu-plugin intel-npu-driver intel-npu-compiler` (NPU; the driver's udev rule restricts
+`/dev/accel/accel0` to group `render`: `sudo usermod -aG render $USER`, then log in again),
+`onnxruntime-opt-cuda` (NVIDIA; pulls in CUDA + cuDNN, ≈ 7 GB). `setup.sh` builds `dxo-inferd` when
+ONNX Runtime's headers are installed (the OpenVINO backends when OpenVINO's are); otherwise run
+`src/inferd/build.sh`.
+
+PhotoLab's own NPU / OpenVINO support can't be used instead: it belongs to the Windows ML path in
+`InferenceHelpersProviderOnnx.dll`, which PhotoLab 8.22 doesn't ship (and Windows ML needs the
+Windows App SDK and Microsoft Store downloads).
 
 ### All tweaks applied by `setup.sh`
 
@@ -151,9 +246,9 @@ it wakes from runtime suspend at minimum clocks. The launchers prefer the NVIDIA
 | `prefix/` | Wine prefix (≈ 6 GB). PhotoLab: `drive_c/Program Files/DxO/DxO PhotoLab 8` |
 | `bin/` | `photolab`, `filmpack`, shared `dxo-env.sh` |
 | `setup.sh` | Reproducible from-scratch install |
-| `src/` | The three shims (source, `build.sh`, prebuilt DLL) |
+| `src/` | The three shims and the WinML bridge (source, `build.sh`, prebuilt DLL); `inferd/` = native inference server |
 | `share/` | `.desktop` files + icons (installed to `~/.local/share/applications`, registered for RAW MIME types) |
-| `tools/` | `dml_test.py` + `run-dml-test.sh` (DirectML vs CPU), `gpu-time.sh` |
+| `tools/` | `dml_test.py` + `run-dml-test.sh` (DirectML vs CPU), `gpu-time.sh`, `make-bench-model.py` (model for `dxo-inferd bench`) |
 | `installer/` | Original DxO installers (the Windows `.exe` files are used) |
 
 Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.PhotoLab.txt`; `DopCor.txt` = export/DeepPRIME process).
@@ -165,9 +260,10 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
   (see `DopCor.txt`). With that pair, `DxO::Engine::Initialize` starts its Direct3D 12 GPU engine and never
   initialises OpenCL, so no OpenCL device is ever probed. Adding an OpenCL ICD doesn't help: a Windows ICD on
   top of Wine's `opencl.dll` was built and worked on both GPUs through the Khronos loader, but PhotoLab never loaded it.
-* **NPU / OpenVINO / QNN DeepPRIME devices** aren't offered. They come through Windows ML (Windows App
-  SDK), which doesn't exist under Wine. DirectML on the GPU is used instead.
-* DeepPRIME on this iGPU is about 1.3× faster than the CPU (see above). It isn't Windows-driver speed.
+* PhotoLab's *DeepPRIME acceleration* preference still lists only the D3D12 GPUs. With the bridge active it
+  doesn't choose the inference device any more (`DXO_INFERENCE` does), except that *Use CPU only* keeps
+  inference on the CPU.
+* Without the bridge, DeepPRIME on DirectML is slow (Intel iGPU about 1.3× faster than the CPU, see above).
 * PhotoLab doesn't exit by itself after closing (see tweak 10). Start it via `bin/photolab` or the menu entry so
   the watchdog ends it; otherwise end it with `source bin/dxo-env.sh && wineserver -k`.
 * Analytics (Mixpanel) requests fail if your DNS blocks them; harmless.
@@ -178,6 +274,12 @@ Logs: `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.
 
 * **Nothing appears / "already running"**: PhotoLab is single-instance. `source bin/dxo-env.sh && wineserver -k`.
 * **DeepPRIME export fails with 0x80004001**: the streamref shim isn't registered (check the `DllPath` above).
+* **DeepPRIME is as slow as before / native inference not used**: check `~/.cache/dxo-photolab/logs/winml-bridge.log`
+  ("bridge active" vs "not reachable") and `dxo-inferd.log`; `src/inferd/dxo-inferd list` shows which backends
+  work. `npu` needs access to `/dev/accel/accel0` (`sudo usermod -aG render $USER`, then log in again). Arch's
+  `onnxruntime-opt-cuda` 1.29.0-3 lacks its cuDNN dependency entry; `dxo-inferd` preloads `libcudnn.so.9` to work around it.
+* **DeepPRIME fails with the bridge**: compare with `DXO_INFERENCE=dml bin/photolab`. Calls the bridge doesn't
+  implement are logged as "not implemented: …" in `winml-bridge.log`.
 * **DeepPRIME uses the CPU**: Preferences → Performance → DeepPRIME acceleration → *Auto* or the GPU (with an
   NVIDIA dGPU only that one is listed, see tweak 11),
   check `DopCor.txt` for `selected inference device`, run `tools/run-dml-test.sh`, watch `tools/gpu-time.sh` during an export.
