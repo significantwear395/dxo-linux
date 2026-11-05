@@ -75,7 +75,7 @@ CFLAGS=(--target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector 
 clang "${CFLAGS[@]}" -c "$HERE/d3d9_proxy.c" -o "$B/proxy.o"
 clang "${CFLAGS[@]}" -c "$B/tables.c" -o "$B/tables.o"
 clang --target=x86_64-pc-windows-msvc -c "$B/tramps.S" -o "$B/tramps.o"
-lld-link /nologo /dll /machine:x64 /nodefaultlib /entry:DllMain /def:"$B/d3d9.def" \
+lld-link /nologo /Brepro /dll /machine:x64 /nodefaultlib /entry:DllMain /def:"$B/d3d9.def" \
     /out:"$OUT" "$B/proxy.o" "$B/tables.o" "$B/tramps.o" "$B/kernel32.lib"
 rm -f "${OUT%.dll}.lib" "${OUT%.dll}.exp"
 echo "built $OUT ($N exports, wrapped: $OVERRIDES)"

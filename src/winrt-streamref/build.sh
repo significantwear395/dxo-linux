@@ -14,7 +14,7 @@ llvm-dlltool -m i386:x86-64 -d "$B/combase.def" -l "$B/combase.lib"
 
 clang --target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fno-builtin -Wall \
     -c "$HERE/streamref.c" -o "$B/streamref.o"
-lld-link /nologo /dll /machine:x64 /nodefaultlib /entry:DllMain /def:"$B/exports.def" \
+lld-link /nologo /Brepro /dll /machine:x64 /nodefaultlib /entry:DllMain /def:"$B/exports.def" \
     /out:"$OUT" "$B/streamref.o" "$B/kernel32.lib" "$B/combase.lib"
 rm -f "${OUT%.dll}.lib" "${OUT%.dll}.exp"
 echo "built $OUT"

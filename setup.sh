@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Reproducible installer for DxO PhotoLab 8 + FilmPack 7 (Windows builds) on Linux.
+# Reproducible installer for DxO PhotoLab 8 (and optional FilmPack 7) Windows builds on Linux.
 #
-#   ./setup.sh            # build prefix, install runtimes, DXVK, vkd3d-proton, then run the DxO installers
-#   ./setup.sh --no-dxo   # only prepare the prefix (runtimes + graphics layers)
+#   ./setup.sh            # build prefix, install runtimes, DXVK, vkd3d-proton, then run DxO installer(s)
+#   ./setup.sh --no-dxo   # only prepare/update the prefix (runtimes, graphics layers, shims)
 #
-# Requirements on the host: wine (>= 10, tested with wine-staging 11.21), winetricks,
-# curl, tar with zstd, a Vulkan driver (Mesa ANV/RADV or NVIDIA).
+# Place DxO_PhotoLab8_Setup.exe (and optionally DxO_FilmPack7.exe) in ./installer/ before running.
+# Requirements on the host: wine (>= 10, tested with wine-staging 11.x), winetricks,
+# clang, lld (lld-link), llvm (llvm-dlltool), winedump, curl, tar with zstd,
+# and a Vulkan driver (Mesa ANV/RADV or NVIDIA).
 set -euo pipefail
 
 DXO_ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -16,10 +18,35 @@ DXVK_VER="${DXVK_VER:-3.1.1}"
 VKD3D_VER="${VKD3D_VER:-3.1}"
 INSTALLERS="${INSTALLERS:-$DXO_ROOT/installer}"
 DL="${XDG_CACHE_HOME:-$HOME/.cache}/dxo-photolab/downloads"
-mkdir -p "$DL"
+mkdir -p "$DL" "$INSTALLERS"
 
 log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 reg() { "$WINE" reg add "$@" /f >/dev/null; }
+
+for cmd in "$WINE" wineserver winedump winetricks clang lld-link llvm-dlltool curl tar; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "error: required command '$cmd' not found in PATH" >&2
+        exit 1
+    fi
+done
+
+find_installer() {
+    local pat="$1" f
+    for f in "$INSTALLERS"/$pat; do
+        [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+    done
+    return 1
+}
+
+PL_EXE="${PHOTOLAB_INSTALLER:-$(find_installer 'DxO_PhotoLab*.exe' || true)}"
+FP_EXE="${FILMPACK_INSTALLER:-$(find_installer 'DxO_FilmPack*.exe' || true)}"
+
+if [ "${1:-}" != "--no-dxo" ] && [ -z "$PL_EXE" ] && [ ! -d "$DXO_PL_DIR" ]; then
+    echo "error: no PhotoLab installer found in $INSTALLERS/" >&2
+    echo "Place DxO_PhotoLab8_Setup.exe (and optionally DxO_FilmPack7.exe) in $INSTALLERS/" >&2
+    echo "or run '$0 --no-dxo' to only prepare the Wine prefix." >&2
+    exit 1
+fi
 
 # Never block on lingering Wine services (NGen / EdgeUpdate keep wineserver alive).
 wait_wine() { timeout "${1:-600}" wineserver -w || true; }
@@ -64,23 +91,27 @@ log "WPF hardware rendering (via DXVK d3d9)"
 reg 'HKCU\Software\Microsoft\Avalon.Graphics' /v DisableHWAcceleration /t REG_DWORD /d 0
 
 if [ "${1:-}" != "--no-dxo" ]; then
-    log "DxO PhotoLab 8 installer (click through the wizard; untick 'Start the application')"
-    ( cd "$INSTALLERS" && "$WINE" DxO_PhotoLab8_Setup.exe )
-    log "DxO FilmPack 7 installer (click through the wizard)"
-    ( cd "$INSTALLERS" && "$WINE" DxO_FilmPack7.exe )
+    if [ -n "$PL_EXE" ]; then
+        log "DxO PhotoLab installer: $(basename "$PL_EXE") (click through the wizard; untick 'Start the application')"
+        ( cd "$(dirname "$PL_EXE")" && "$WINE" "$(basename "$PL_EXE")" )
+    fi
+    if [ -n "$FP_EXE" ]; then
+        log "DxO FilmPack installer: $(basename "$FP_EXE") (click through the wizard)"
+        ( cd "$(dirname "$FP_EXE")" && "$WINE" "$(basename "$FP_EXE")" )
+    fi
 fi
 
-log "Wine compatibility shims (see src/*/ and README)"
-# Build with clang/lld if available, otherwise use the prebuilt DLLs shipped in src/.
-if command -v clang >/dev/null && command -v lld-link >/dev/null && command -v llvm-dlltool >/dev/null \
-   && command -v winedump >/dev/null; then
-    "$DXO_ROOT/src/mscms-proxy/build.sh" >/dev/null
-    "$DXO_ROOT/src/winrt-streamref/build.sh" >/dev/null
-    "$DXO_ROOT/src/d3d9-fullpresent/build.sh" >/dev/null
-    "$DXO_ROOT/src/winml-bridge/build.sh" >/dev/null
-fi
+log "Building Wine compatibility shims (see src/*/ and README)"
+"$DXO_ROOT/src/mscms-proxy/build.sh" >/dev/null
+"$DXO_ROOT/src/winrt-streamref/build.sh" >/dev/null
+"$DXO_ROOT/src/d3d9-fullpresent/build.sh" >/dev/null
+"$DXO_ROOT/src/winml-bridge/build.sh" >/dev/null
 # Native inference server (needs a C compiler and ONNX Runtime; see README "Native inference").
-if command -v cc >/dev/null && [ -e /usr/include/onnxruntime/onnxruntime_c_api.h ]; then
+if command -v cc >/dev/null &&
+   { [ -e /usr/include/onnxruntime/onnxruntime_c_api.h ] ||
+     [ -e /usr/include/onnxruntime/core/session/onnxruntime_c_api.h ] ||
+     [ -e /usr/local/include/onnxruntime/onnxruntime_c_api.h ] ||
+     pkg-config --exists libonnxruntime 2>/dev/null; }; then
     "$DXO_ROOT/src/inferd/build.sh" >/dev/null || echo "warning: building dxo-inferd failed" >&2
 fi
 # 1) WinRT RandomAccessStreamReference.CreateFromStream (needed by WinML -> DeepPRIME).
@@ -115,9 +146,10 @@ log "Precompile .NET assemblies (faster PhotoLab start-up)"
 log "Desktop integration"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$APPS"
-for f in dxo-photolab8 dxo-filmpack7; do
-    sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/$f.desktop" > "$APPS/$f.desktop"
-done
+sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/dxo-photolab8.desktop" > "$APPS/dxo-photolab8.desktop"
+if [ -d "$DXO_FP_DIR" ] || [ -n "$FP_EXE" ]; then
+    sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/dxo-filmpack7.desktop" > "$APPS/dxo-filmpack7.desktop"
+fi
 # Remove the duplicate plain-wine entries/desktop icons Wine generated during install.
 rm -f "$APPS/wine/Programs/DxO PhotoLab 8.desktop" "$APPS/wine/Programs/DxO FilmPack 7.desktop" \
       "${XDG_DESKTOP_DIR:-$HOME/Desktop}/DxO PhotoLab 8.desktop" "${XDG_DESKTOP_DIR:-$HOME/Desktop}/DxO PhotoLab 8.lnk"

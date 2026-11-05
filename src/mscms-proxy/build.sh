@@ -3,7 +3,17 @@
 #   ./build.sh [path/to/wine/x86_64-windows/mscms.dll] [output.dll]
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-WINE_MSCMS="${1:-/usr/lib/wine/x86_64-windows/mscms.dll}"
+WINE_MSCMS="${1:-}"
+if [ -z "$WINE_MSCMS" ]; then
+    for cand in /usr/lib/wine/x86_64-windows/mscms.dll \
+                /usr/lib64/wine/x86_64-windows/mscms.dll \
+                /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/mscms.dll \
+                /opt/wine-staging/lib64/wine/x86_64-windows/mscms.dll \
+                /opt/wine-staging/lib/wine/x86_64-windows/mscms.dll; do
+        if [ -f "$cand" ]; then WINE_MSCMS="$cand"; break; fi
+    done
+fi
+WINE_MSCMS="${WINE_MSCMS:-/usr/lib/wine/x86_64-windows/mscms.dll}"
 OUT="${2:-$HERE/mscms.dll}"
 B="$(mktemp -d)"; trap 'rm -rf "$B"' EXIT
 
@@ -73,7 +83,7 @@ CFLAGS=(--target=x86_64-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector 
 clang "${CFLAGS[@]}" -c "$HERE/mscms_proxy.c" -o "$B/proxy.o"
 clang "${CFLAGS[@]}" -c "$B/tables.c" -o "$B/tables.o"
 clang --target=x86_64-pc-windows-msvc -c "$B/tramps.S" -o "$B/tramps.o"
-lld-link /nologo /dll /machine:x64 /nodefaultlib /entry:DllMain /def:"$B/mscms.def" \
+lld-link /nologo /Brepro /dll /machine:x64 /nodefaultlib /entry:DllMain /def:"$B/mscms.def" \
     /out:"$OUT" "$B/proxy.o" "$B/tables.o" "$B/tramps.o" "$B/kernel32.lib"
 rm -f "${OUT%.dll}.lib" "${OUT%.dll}.exp"
 echo "built $OUT ($N exports, overrides: $OVERRIDES)"

@@ -3,6 +3,10 @@
 # Usage: filmpack [image ...]
 set -e
 source "$(dirname "$(readlink -f "$0")")/dxo-env.sh"
+if [ ! -d "$DXO_FP_DIR" ]; then
+    echo "filmpack: not found at '$DXO_FP_DIR' (run ./setup.sh with the FilmPack installer in installer/)" >&2
+    exit 1
+fi
 dxo_select_display
 dxo_sync_dpi
 cd "$DXO_FP_DIR"

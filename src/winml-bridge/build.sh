@@ -27,14 +27,14 @@ implib msvcrt.dll memcpy memset memcmp strlen strcmp _vsnprintf
 CFLAGS=(--target=x86_64-pc-windows-msvc -O2 -ffreestanding -fms-extensions -fno-stack-protector -fno-builtin
         -mno-stack-arg-probe -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type)
 for f in rt client winml; do clang "${CFLAGS[@]}" -c "$HERE/$f.c" -o "$B/$f.o"; done
-lld-link /nologo /dll /machine:x64 /nodefaultlib /entry:DllMain /out:"$OUT" \
+lld-link /nologo /Brepro /dll /machine:x64 /nodefaultlib /entry:DllMain /out:"$OUT" \
     "$B/rt.o" "$B/client.o" "$B/winml.o" "$B"/{kernel32,combase,ws2_32,msvcrt}.lib
 rm -f "${OUT%.dll}.lib" "${OUT%.dll}.exp"
 echo "built $OUT"
 if [ "$TEST" = 1 ]; then
     implib d3d12.dll D3D12CreateDevice
     clang "${CFLAGS[@]}" -c "$HERE/test/winml_test.c" -o "$B/winml_test.o"
-    lld-link /nologo /subsystem:console /machine:x64 /nodefaultlib /entry:mainCRTStartup /out:"$HERE/test/winml_test.exe" \
+    lld-link /nologo /Brepro /subsystem:console /machine:x64 /nodefaultlib /entry:mainCRTStartup /out:"$HERE/test/winml_test.exe" \
         "$B/winml_test.o" "$B/rt.o" "$B"/{kernel32,combase,msvcrt,d3d12}.lib
     echo "built $HERE/test/winml_test.exe"
 fi

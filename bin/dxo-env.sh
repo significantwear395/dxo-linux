@@ -56,7 +56,8 @@ _dxo_gpu="${DXO_GPU:-auto}"
 if [ "$_dxo_gpu" = auto ]; then
     _dxo_gpu=all
     if [ -n "$(ls -A /proc/driver/nvidia/gpus 2>/dev/null)" ] &&
-       { [ -e /usr/share/vulkan/icd.d/nvidia_icd.json ] || [ -e /etc/vulkan/icd.d/nvidia_icd.json ]; }; then
+       { compgen -G '/usr/share/vulkan/icd.d/nvidia_icd*.json' >/dev/null ||
+         compgen -G '/etc/vulkan/icd.d/nvidia_icd*.json' >/dev/null; }; then
         _dxo_gpu=nvidia
     fi
 fi
@@ -80,8 +81,8 @@ export DXVK_CONFIG="${DXVK_CONFIG:+$DXVK_CONFIG; }d3d9.deferSurfaceCreation = Tr
 # Don't let Wine generate extra menu entries / desktop icons when DxO updates itself.
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.exe=d"
 
-DXO_PL_DIR="$WINEPREFIX/drive_c/Program Files/DxO/DxO PhotoLab 8"
-DXO_FP_DIR="$WINEPREFIX/drive_c/Program Files/DxO/DxO FilmPack 7"
+DXO_PL_DIR="${DXO_PL_DIR:-$WINEPREFIX/drive_c/Program Files/DxO/DxO PhotoLab 8}"
+DXO_FP_DIR="${DXO_FP_DIR:-$WINEPREFIX/drive_c/Program Files/DxO/DxO FilmPack 7}"
 
 # Display server. On a Wayland session Wine uses its native Wayland driver (winewayland.drv)
 # instead of X11 via Xwayland; DXO_WAYLAND=0 keeps X11. Wine picks Wayland when DISPLAY is unset,
@@ -147,8 +148,6 @@ dxo_winargs() {
 # bridge passes everything to the original WinML (DirectML on vkd3d-proton), as before.
 #   DXO_INFERENCE=auto  follow the GPU choice above: NVIDIA -> CUDA, else the Intel GPU (OpenVINO),
 #                       else the NPU; DXO_GPU=intel -> Intel GPU, else NPU (the dGPU stays asleep).
-#                       Measured (RTX 5060 Laptop + Arc 140T + NPU): DeepPRIME XD2s export 19 s (cuda),
-#                       24 s (gpu), 27 s (npu), 31 s (DirectML on the RTX 5060).
 #                 cuda | gpu | npu | cpu    use that dxo-inferd backend (or a list: gpu,cuda)
 #                 dml   original WinML / DirectML
 DXO_INFERD="$DXO_ROOT/src/inferd/dxo-inferd"
