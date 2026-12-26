@@ -1,5 +1,5 @@
-# Shared environment for running DxO PhotoLab 8 / FilmPack 7 under Wine.
-# Sourced by bin/photolab, bin/filmpack and setup.sh. Override any variable
+# Shared environment for running DxO PhotoLab 8 / FilmPack 7 / PureRAW 4 under Wine.
+# Sourced by bin/photolab, bin/filmpack, bin/pureraw and setup.sh. Override any variable
 # before calling (e.g. DXO_PREFIX=/elsewhere bin/photolab).
 
 if [ -z "${DXO_ROOT:-}" ]; then
@@ -83,6 +83,7 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}winemenubuilder.
 
 DXO_PL_DIR="${DXO_PL_DIR:-$WINEPREFIX/drive_c/Program Files/DxO/DxO PhotoLab 8}"
 DXO_FP_DIR="${DXO_FP_DIR:-$WINEPREFIX/drive_c/Program Files/DxO/DxO FilmPack 7}"
+DXO_PR_DIR="${DXO_PR_DIR:-$WINEPREFIX/drive_c/Program Files/DxO/DxO PureRAW 4}"
 
 # Display server. On a Wayland session Wine uses its native Wayland driver (winewayland.drv)
 # instead of X11 via Xwayland; DXO_WAYLAND=0 keeps X11. Wine picks Wayland when DISPLAY is unset,
@@ -155,9 +156,10 @@ DXO_WINML_BRIDGE="$DXO_ROOT/src/winml-bridge/Microsoft.AI.MachineLearning.dll"
 export DXO_WINML_BRIDGE_LOG="${DXO_WINML_BRIDGE_LOG:-$DXO_CACHE/logs/winml-bridge.log}"
 
 # Keep the bridge installed: a DxO update puts the original WinML back in place, which then
-# becomes the new Microsoft.AI.MachineLearning.orig.dll.
+# becomes the new Microsoft.AI.MachineLearning.orig.dll. $1: program folder (default: PhotoLab's).
 dxo_install_winml_bridge() {
-    local cur="$DXO_PL_DIR/Microsoft.AI.MachineLearning.dll" orig="$DXO_PL_DIR/Microsoft.AI.MachineLearning.orig.dll"
+    local dir="${1:-$DXO_PL_DIR}"
+    local cur="$dir/Microsoft.AI.MachineLearning.dll" orig="$dir/Microsoft.AI.MachineLearning.orig.dll"
     [ -f "$DXO_WINML_BRIDGE" ] && [ -f "$cur" ] || return 0
     if ! grep -qa 'winml-bridge: ' "$cur"; then
         mv -f "$cur" "$orig"

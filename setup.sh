@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Reproducible installer for DxO PhotoLab 8 (and optional FilmPack 7) Windows builds on Linux.
+# Reproducible installer for DxO PhotoLab 8 (and optional FilmPack 7 / PureRAW 4) Windows builds on Linux.
 #
 #   ./setup.sh            # build prefix, install runtimes, DXVK, vkd3d-proton, then run DxO installer(s)
 #   ./setup.sh --no-dxo   # only prepare/update the prefix (runtimes, graphics layers, shims)
 #
 # Place DxO_PhotoLab8_Setup.exe (and optionally DxO_FilmPack7.exe) in ./installer/ before running.
+# DxO_PureRaw_v4.exe works there too, with or without PhotoLab.
 # Requirements on the host: wine (>= 10, tested with wine-staging 11.x), winetricks,
 # clang, lld (lld-link), llvm (llvm-dlltool), winedump, curl, tar with zstd,
 # and a Vulkan driver (Mesa ANV/RADV or NVIDIA).
@@ -40,10 +41,12 @@ find_installer() {
 
 PL_EXE="${PHOTOLAB_INSTALLER:-$(find_installer 'DxO_PhotoLab*.exe' || true)}"
 FP_EXE="${FILMPACK_INSTALLER:-$(find_installer 'DxO_FilmPack*.exe' || true)}"
+PR_EXE="${PURERAW_INSTALLER:-$(find_installer 'DxO_PureRaw*.exe' || true)}"
 
-if [ "${1:-}" != "--no-dxo" ] && [ -z "$PL_EXE" ] && [ ! -d "$DXO_PL_DIR" ]; then
-    echo "error: no PhotoLab installer found in $INSTALLERS/" >&2
-    echo "Place DxO_PhotoLab8_Setup.exe (and optionally DxO_FilmPack7.exe) in $INSTALLERS/" >&2
+if [ "${1:-}" != "--no-dxo" ] && [ -z "$PL_EXE" ] && [ ! -d "$DXO_PL_DIR" ] &&
+   [ -z "$PR_EXE" ] && [ ! -d "$DXO_PR_DIR" ]; then
+    echo "error: no PhotoLab or PureRAW installer found in $INSTALLERS/" >&2
+    echo "Place DxO_PhotoLab8_Setup.exe or DxO_PureRaw_v4.exe (and optionally DxO_FilmPack7.exe) in $INSTALLERS/" >&2
     echo "or run '$0 --no-dxo' to only prepare the Wine prefix." >&2
     exit 1
 fi
@@ -99,6 +102,10 @@ if [ "${1:-}" != "--no-dxo" ]; then
         log "DxO FilmPack installer: $(basename "$FP_EXE") (click through the wizard)"
         ( cd "$(dirname "$FP_EXE")" && "$WINE" "$(basename "$FP_EXE")" )
     fi
+    if [ -n "$PR_EXE" ]; then
+        log "DxO PureRAW installer: $(basename "$PR_EXE") (click through the wizard; untick starting PureRAW at the end)"
+        ( cd "$(dirname "$PR_EXE")" && "$WINE" "$(basename "$PR_EXE")" )
+    fi
 fi
 
 log "Building Wine compatibility shims (see src/*/ and README)"
@@ -130,6 +137,12 @@ if [ -d "$DXO_PL_DIR" ]; then
     #     The original WinML stays next to it as Microsoft.AI.MachineLearning.orig.dll.
     dxo_install_winml_bridge
 fi
+# 2d) PureRAW 4: same colour profile query and WinML bridge. (Its UI is Qt, not WPF.)
+if [ -d "$DXO_PR_DIR" ]; then
+    cp "$DXO_ROOT/src/mscms-proxy/mscms.dll" "$DXO_PR_DIR/mscms.dll"
+    reg 'HKCU\Software\Wine\AppDefaults\PureRawv4.exe\DllOverrides' /v mscms /d native,builtin
+    dxo_install_winml_bridge "$DXO_PR_DIR"
+fi
 # 3) No Wine crash dialog: PhotoLab's WPF/WebView2 teardown throws after settings are saved.
 reg 'HKCU\Software\Wine\WineDbg' /v ShowCrashDialog /t REG_DWORD /d 0
 
@@ -146,13 +159,22 @@ log "Precompile .NET assemblies (faster PhotoLab start-up)"
 log "Desktop integration"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$APPS"
-sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/dxo-photolab8.desktop" > "$APPS/dxo-photolab8.desktop"
+if [ -d "$DXO_PL_DIR" ] || [ ! -d "$DXO_PR_DIR" ]; then
+    sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/dxo-photolab8.desktop" > "$APPS/dxo-photolab8.desktop"
+fi
 if [ -d "$DXO_FP_DIR" ] || [ -n "$FP_EXE" ]; then
     sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/dxo-filmpack7.desktop" > "$APPS/dxo-filmpack7.desktop"
+fi
+if [ -d "$DXO_PR_DIR" ]; then
+    sed "s|@ROOT@|$DXO_ROOT|g" "$DXO_ROOT/share/dxo-pureraw4.desktop" > "$APPS/dxo-pureraw4.desktop"
 fi
 # Remove the duplicate plain-wine entries/desktop icons Wine generated during install.
 rm -f "$APPS/wine/Programs/DxO PhotoLab 8.desktop" "$APPS/wine/Programs/DxO FilmPack 7.desktop" \
       "${XDG_DESKTOP_DIR:-$HOME/Desktop}/DxO PhotoLab 8.desktop" "${XDG_DESKTOP_DIR:-$HOME/Desktop}/DxO PhotoLab 8.lnk"
 update-desktop-database "$APPS" 2>/dev/null || true
 
-log "Done. Start with: $DXO_ROOT/bin/photolab   (or from the application menu)"
+if [ ! -d "$DXO_PL_DIR" ] && [ -d "$DXO_PR_DIR" ]; then
+    log "Done. Start with: $DXO_ROOT/bin/pureraw   (or from the application menu)"
+else
+    log "Done. Start with: $DXO_ROOT/bin/photolab   (or from the application menu)"
+fi
