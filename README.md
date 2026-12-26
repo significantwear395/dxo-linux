@@ -28,7 +28,10 @@ Run the **Windows builds** of DxO PhotoLab 8 (and optionally FilmPack 7) on Linu
 ./setup.sh                       # builds ./prefix, runs the DxO installer(s), builds dxo-inferd, applies all fixes
 bin/photolab [file]              # launch PhotoLab 8 (or use "DxO PhotoLab 8" from your app menu)
 bin/filmpack [file]              # launch FilmPack 7 standalone (if installed)
+bin/pureraw [file]               # launch PureRAW 4 (if installed)
 ```
+
+**PureRAW 4** (optional, also works without PhotoLab): place **`DxO_PureRaw_v4.exe`** in `./installer/` before running `./setup.sh`.
 
 Useful commands & environment overrides:
 
@@ -54,6 +57,7 @@ tools/gpu-time.sh                # show GPU busy time of running PhotoLab proces
 | **DeepPRIME / DeepPRIME XD2s (native inference: CUDA / OpenVINO GPU / NPU)** | ✅ matches DirectML output (≥ 52 dB PSNR); 1.6–3.8× faster export |
 | **DeepPRIME / DeepPRIME XD2s (DirectML → vkd3d-proton → Vulkan)** | ✅ works on Intel, NVIDIA, and AMD GPUs |
 | FilmPack tools inside PhotoLab & FilmPack 7 standalone (Qt 6 + DxO Hub) | ✅ |
+| PureRAW 4 (DeepPRIME / DeepPRIME XD2 via CUDA) | ✅ tested with 4.16 on X11 + NVIDIA; Intel, AMD and Wayland untested |
 | HiDPI scaling (Wayland fractional scaling and Xwayland) | ✅ auto-detected by the launchers |
 | Native Wayland (`winewayland.drv`, fractional scaling) | ✅ default on Wayland sessions (`DXO_WAYLAND=0` for Xwayland) |
 | In-app web content (Edge WebView2 runtime) | ✅ |
@@ -107,6 +111,7 @@ All native-inference exports match the DirectML output (52–53.5 dB PSNR; diffe
 | Display ICC profile query (`mscms!WcsGetDefaultColorProfile`) | **`mscms.dll` proxy** (`src/mscms-proxy/`) |
 | In-app web content | Edge WebView2 runtime (installed by DxO's MSI) |
 | FilmPack's Qt WebEngine (Chromium) pages | `QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu"` (set by `bin/dxo-env.sh`) |
+| PureRAW's Qt UI (translucent welcome dialog) | `QSG_RHI_BACKEND=opengl` (set by `bin/pureraw`), as DXVK has no `CreateSwapChainForComposition` |
 
 ### The three compatibility shims (`src/`, freestanding C, built with `clang` + `lld-link`, no MinGW/SDK needed)
 
@@ -157,7 +162,7 @@ PhotoLab's `LibInferenceWinML.dll` interacts with WinML through its public COM/W
 | Path | Description |
 |---|---|
 | `setup.sh` | Reproducible prefix setup and installer runner (`./setup.sh` or `./setup.sh --no-dxo`) |
-| `bin/` | `photolab`, `filmpack`, and shared `dxo-env.sh` |
+| `bin/` | `photolab`, `filmpack`, `pureraw`, and shared `dxo-env.sh` |
 | `src/winml-bridge/` | Freestanding C replacement for `Microsoft.AI.MachineLearning.dll` + test suite |
 | `src/inferd/` | `dxo-inferd` native Linux inference server (ONNX Runtime CUDA/CPU + OpenVINO GPU/NPU/CPU) |
 | `src/d3d9-fullpresent/` | `d3d9.dll` proxy forcing full-frame presents for WPF under DXVK |
@@ -165,7 +170,7 @@ PhotoLab's `LibInferenceWinML.dll` interacts with WinML through its public COM/W
 | `src/winrt-streamref/` | `dxo-winrt-streamref.dll` implementing `RandomAccessStreamReference.CreateFromStream` |
 | `share/` | `.desktop` launchers and icons |
 | `tools/` | `dml_test.py` + `run-dml-test.sh` (DirectML test), `gpu-time.sh`, `make-bench-model.py` |
-| `installer/` | Place `DxO_PhotoLab8_Setup.exe` (and optional `DxO_FilmPack7.exe`) here (gitignored) |
+| `installer/` | Place `DxO_PhotoLab8_Setup.exe` (and optional `DxO_FilmPack7.exe`, `DxO_PureRaw_v4.exe`) here (gitignored) |
 | `prefix/` | Generated Wine prefix (gitignored) |
 
 PhotoLab logs are written to `prefix/drive_c/users/$USER/AppData/Local/DxO/DxO PhotoLab 8/Logs/` (`DxO.PhotoLab.txt` for the main app; `DopCor.txt` for the export/DeepPRIME worker).

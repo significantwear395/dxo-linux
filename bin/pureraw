@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Launch DxO PureRAW 4 (Windows build) under Wine with DXVK + vkd3d-proton.
+# Usage: pureraw [image ...]
+set -e
+source "$(dirname "$(readlink -f "$0")")/dxo-env.sh"
+if [ ! -d "$DXO_PR_DIR" ]; then
+    echo "pureraw: not found at '$DXO_PR_DIR' (run ./setup.sh with the PureRAW installer in installer/)" >&2
+    exit 1
+fi
+# PureRAW's welcome dialog is a translucent window with web content. With Qt's default D3D11
+# backend it needs CreateSwapChainForComposition, which DXVK does not implement (E_NOTIMPL), and
+# PureRAW crashes. Draw the Qt UI with OpenGL instead; the D3D12 engine is not affected.
+export QSG_RHI_BACKEND="${QSG_RHI_BACKEND:-opengl}"
+dxo_select_display
+dxo_sync_dpi
+cd "$DXO_PR_DIR"
+dxo_winargs "$@"
+dxo_install_winml_bridge "$DXO_PR_DIR"
+dxo_start_inferd
+trap dxo_stop_inferd EXIT
+
+status=0
+"$WINE" PureRawv4.exe "${DXO_ARGS[@]}" || status=$?
+# PureRAW can run more than one process: keep dxo-inferd until the last one has exited.
+while pgrep -u "$(id -u)" -f '^"?([A-Za-z]:\\.*\\)?PureRawv4\.exe' >/dev/null; do sleep 1; done
+exit "$status"

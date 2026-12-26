@@ -1,6 +1,6 @@
 # Wine prefix: ~6 GB, machine-specific, contains DxO activation/licence data. Recreate with ./setup.sh.
 /prefix/
-# DxO's proprietary installers (put DxO_PhotoLab8_Setup.exe and DxO_FilmPack7.exe here).
+# DxO's proprietary installers (put DxO_PhotoLab8_Setup.exe and DxO_FilmPack7.exe / DxO_PureRaw_v4.exe here).
 /installer/
 
 # Build/runtime leftovers
